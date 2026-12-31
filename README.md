@@ -5,6 +5,8 @@
 <a id="zh"></a>
 ## 简体中文
 
+[产品页](https://software.terrafin.top/projectshow.html)
+
 **v270101** ｜ 本地优先的多 AI 编程工作台。把开发需求拆成任务树，为并行任务分配独立的 Git 工作树，在合入前检查代码差异和验证结果。控制台还提供 Token 账本、灵感采集与 MCP 工具接入。
 
 ### 2027 年 1 月 1 日发布
@@ -51,6 +53,8 @@ node scripts/package-release.mjs --edition both --no-model
 
 <a id="en"></a>
 ## English
+
+[Product page](https://software.terrafin.top/projectshow.html)
 
 **v270101** | A local-first workspace for coordinating AI coding tools. Break a project into tasks, isolate parallel changes in Git worktrees, and review diffs and verification results before merging. The console includes a token ledger, idea capture and MCP tools.
 
