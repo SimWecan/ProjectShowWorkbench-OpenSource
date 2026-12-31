@@ -149,9 +149,18 @@ test("M3: 跨平台发行包构建校验（生成 SHA256SUMS + version.json 且�
   }
 });
 
-test("M3: CLI 非交互对话适配器参数构造（agy / codex / dsh）严格区分 discuss 与 develop 模式", () => {
+test("M3: CLI 非交互对话适配器参数构造（agy / codex / dsh）严格区分 discuss 与 develop 模式", t => {
+  // Keep the embedded space in an existing executable path, even on clean CI runners.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-m3-cli-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cli = relative => {
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    return file;
+  };
   const agyDiscuss = buildCliChatInvocation(
-    { name: "Antigravity", cliCommand: "/Applications/Gemini.app/Contents/Helpers/agy" },
+    { name: "Antigravity", cliCommand: cli("Gemini.app/Contents/Helpers/agy") },
     { prompt: "你好", mode: "discuss" }
   );
   assert.equal(agyDiscuss.ok, true);
@@ -160,7 +169,7 @@ test("M3: CLI 非交互对话适配器参数构造（agy / codex / dsh）严格�
   assert.ok(agyDiscuss.args.includes("plan"));
 
   const codexDiscuss = buildCliChatInvocation(
-    { name: "Codex", cliCommand: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex" },
+    { name: "Codex", cliCommand: cli("ChatGPT.app/Contents/Resources/codex-cli/bin/codex") },
     { prompt: "检查代码", mode: "discuss", cwd: "/tmp", outputFile: "/tmp/out.txt" }
   );
   assert.equal(codexDiscuss.ok, true);
@@ -170,7 +179,7 @@ test("M3: CLI 非交互对话适配器参数构造（agy / codex / dsh）严格�
   assert.ok(codexDiscuss.args.includes("-o"));
 
   const dshDev = buildCliChatInvocation(
-    { name: "DeepSeek-Harness", cliCommand: "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" },
+    { name: "DeepSeek-Harness", cliCommand: cli("DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh") },
     { prompt: "列出目录", mode: "develop" }
   );
   assert.equal(dshDev.ok, true);
@@ -362,6 +371,8 @@ test("M3: 工作区目录边界约束 + 「工程树」关键字解析与 HTML �
 test("M3: /api/command/send 真实执行 L3 CLI 成员并返回回复 + L1 GUI 诚实交接 + /api/messages 持久记录", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ps-m3-chat-"));
   const dataDir = path.join(tmpRoot, "data");
+  const launchTarget = path.join(tmpRoot, "Gemini.app");
+  fs.mkdirSync(launchTarget);
   const mockBin = path.join(tmpRoot, "agy");
   fs.writeFileSync(
     mockBin,
@@ -384,7 +395,7 @@ test("M3: /api/command/send 真实执行 L3 CLI 成员并返回回复 + L1 GUI �
     await apiFetch(baseUrl, info.token, "POST", "/api/members", {
       name: "Gemini-GUI",
       kind: "gui",
-      launchTarget: "/Applications/Gemini.app",
+      launchTarget,
     });
 
     // 1. 发送给 L3 CLI -> 获得真实子进程 stdout 回复
@@ -462,8 +473,12 @@ test("本机 HTML 文件浏览导入 + 审批权限双模式（需要审批 / �
   fs.mkdirSync(repoDir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
 
-  // 在工作区（位于当前用户 $HOME 内）放一个工程外部的临时 HTML 文件用于测试“打开本机文件浏览并导入 HTML”
-  const homePickDir = fs.mkdtempSync(path.join(REPO_ROOT, ".ps-html-import-test-"));
+  // 在当前用户 $HOME 内放一个工程外部的临时 HTML 文件用于测试“打开本机文件浏览并导入 HTML”
+  // 注意：合并验证候选工作区位于系统临时目录（不在 $HOME 内），此时必须回落到 os.homedir()
+  const homeRoot = fs.realpathSync(os.homedir());
+  const repoReal = fs.realpathSync(REPO_ROOT);
+  const pickBase = repoReal === homeRoot || repoReal.startsWith(homeRoot + path.sep) ? repoReal : homeRoot;
+  const homePickDir = fs.mkdtempSync(path.join(pickBase, ".ps-html-import-test-"));
   // 在任何写入和 listen 之前注册，启动失败或 stop 抛错也能清理。
   t.after(() => fs.rmSync(homePickDir, { recursive: true, force: true }));
   const externalHtml = path.join(homePickDir, "plan-roadmap.html");
