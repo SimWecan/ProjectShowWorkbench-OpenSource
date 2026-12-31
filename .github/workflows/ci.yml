@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,6 +20,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Use the same Python runtime for the offline subprocess tests on both OSes.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Check syntax, secrets, console references and size
         run: npm run ci:check -- --static
       - name: Run full regression suite

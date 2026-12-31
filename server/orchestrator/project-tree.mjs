@@ -13,6 +13,62 @@ import path from "node:path";
 import { scrubSecrets } from "../core/protocol.mjs";
 import { VALID_STATUSES } from "./state-machine.mjs";
 
+// 自包含的后代有效叶子汇总（与 web/console/subtree-plan.js 同口径，避免 server/ 独立拷贝部署时依赖前端目录）
+function computeSubtreeLeafStats(tasks, rootId, byParent) {
+  const out = [];
+  const walk = (pid) => {
+    for (const child of byParent.get(pid) || []) {
+      if ((byParent.get(child.id) || []).length) walk(child.id);
+      else if (child.status !== "cancelled") out.push(child);
+    }
+  };
+  walk(rootId);
+  const done = out.filter(x => x.status === "done");
+  return { done: done.length, total: out.length, aiDone: done.filter(x => x.completionSource === "ai").length };
+}
+
+/** 任务方向枚举（与 model-knowledge.mjs 8 维能力对齐） */
+export const TASK_DIRECTIONS = Object.freeze([
+  "planning",
+  "coding",
+  "refactor",
+  "debugging",
+  "review",
+  "research",
+  "ui_design",
+  "writing",
+]);
+
+/**
+ * 规范化外部模型写入的任务难度分（仅接受 0.1~1.0；缺省或非法一律返回 null，绝不自行估算）
+ */
+export function normalizeTaskDifficulty(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && /^(?:\d+\.?\d*|\.\d+)$/.test(value.trim()))) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0.1 || n > 1.0) return null;
+  return Math.round(n * 100) / 100;
+}
+
+// An explicit null on the current node takes precedence over stale contract data.
+export function taskScoring(task = {}) {
+  const raw = Object.hasOwn(task, "difficulty") ? task.difficulty
+    : Object.hasOwn(task, "taskDifficulty") ? task.taskDifficulty : task.contract?.difficulty;
+  const taskDifficulty = task.difficultySource && task.difficultySource !== "external_tree"
+    ? null : normalizeTaskDifficulty(raw);
+  const taskDirection = normalizeTaskDirection(Object.hasOwn(task, "direction")
+    ? task.direction : task.taskDirection ?? task.contract?.direction);
+  const fallbackApplied = taskDifficulty === null;
+  return { taskDifficulty, taskDirection, fallbackApplied,
+    difficultySource: fallbackApplied ? "absent" : "external_tree",
+    scoringMode: fallbackApplied ? "weight_only_no_difficulty" : "difficulty_and_direction" };
+}
+
+/** 规范化外部模型写入的任务方向（缺省或非法返回 null） */
+export function normalizeTaskDirection(value) {
+  const s = String(value || "").trim().toLowerCase();
+  return TASK_DIRECTIONS.includes(s) ? s : null;
+}
+
 /** 严格校验目标路径必须位于工程文件夹内部（防止路径穿越与符号链接逃逸） */
 export function assertPathInsideWorkspace(projectRoot, candidatePath) {
   if (!projectRoot) {
@@ -165,13 +221,15 @@ export function buildWorkspacePrompt({
       `      "status": "ready",\n` +
       `      "dependsOn": [],\n` +
       `      "goal": "具体目标",\n` +
+      `      "difficulty": 0.65,\n` +
+      `      "direction": "coding",\n` +
       `      "allowedPaths": ["server/**"],\n` +
       `      "verifyCommands": ["npm test"]\n` +
       `    }\n` +
       `  ]\n` +
       `}\n` +
       `\`\`\`\n` +
-      `要求：parentId 可引用前序父任务 id 构建层级；status 仅用 draft/ready/blocked/running/pending_review，done 必须经用户验收（直接写入 done 会在导入时被降级为 pending_review）；allowedPaths 必须为当前工程内的相对路径。`
+      `要求：parentId 可引用前序父任务 id 构建层级；status 仅用 draft/ready/blocked/running/pending_review，done 必须经用户验收（直接写入 done 会在导入时被降级为 pending_review）；allowedPaths 必须为当前工程内的相对路径；每个叶子任务请由你（外部模型）写入 difficulty（任务复杂度/难度分，0.1~1.0 两位小数：0.1~0.3 轻量样板、0.4~0.6 常规开发、0.7~1.0 高难架构/跨模块/复杂排错）与 direction（任务方向，枚举：planning/coding/refactor/debugging/review/research/ui_design/writing），父级阶段节点可留空（null）。任务难度仅由外部模型在设计任务树时写入，ProjectShow 内嵌助手不会自行估算。`
     );
 
     if (fileTreeNodes?.length) {
@@ -184,6 +242,8 @@ export function buildWorkspacePrompt({
         parentId: t.parentId || null,
         title: t.title,
         status: t.status,
+        difficulty: normalizeTaskDifficulty(t.difficulty),
+        direction: normalizeTaskDirection(t.direction),
         dependsOn: t.dependsOn || [],
         goal: t.contract?.goal || "",
       }));
@@ -214,11 +274,23 @@ function normalizeParsedTask(raw, index) {
     .map((d) => String(d || "").trim())
     .filter(Boolean);
 
+  const { taskDifficulty: difficulty, taskDirection: direction } = taskScoring(raw);
+  const verificationPolicy = (raw?.verificationPolicy ?? raw?.contract?.verificationPolicy) === "always_full"
+    ? "always_full"
+    : "layered";
+
+  const completionSource = raw?.completionSource === "ai" || raw?.completionSource === "human" ? raw.completionSource : undefined;
+  const completionMeta = raw?.completionMeta && typeof raw.completionMeta === "object" && !Array.isArray(raw.completionMeta)
+    ? raw.completionMeta : undefined;
   return {
     id,
     parentId: raw?.parentId ? String(raw.parentId).trim() : null,
     title: title.slice(0, 64),
     status,
+    ...(completionSource ? { completionSource } : {}),
+    ...(completionMeta ? { completionMeta } : {}),
+    difficulty,
+    direction,
     dependsOn,
     contract: {
       goal: String(raw?.goal || raw?.contract?.goal || title).trim().slice(0, 300),
@@ -227,6 +299,7 @@ function normalizeParsedTask(raw, index) {
       forbiddenPaths: list("forbiddenPaths"),
       contextFiles: list("contextFiles"),
       verifyCommands: list("verifyCommands"),
+      verificationPolicy,
     },
   };
 }
@@ -304,6 +377,8 @@ function extractFromHtmlList(htmlText) {
       const idMatch = attrs.match(/data-task-id=["']([^"']+)["']/i);
       const parentMatch = attrs.match(/data-parent-id=["']([^"']+)["']/i);
       const statusMatch = attrs.match(/data-status=["']([^"']+)["']/i);
+      const difficultyMatch = attrs.match(/data-difficulty=["']([^"']+)["']/i);
+      const directionMatch = attrs.match(/data-direction=["']([^"']+)["']/i);
       const id = idMatch ? idMatch[1].trim() : `tsk_html_${idx}`;
       const inferredParent = stack.length ? stack[stack.length - 1].task.id : null;
       const task = {
@@ -312,6 +387,8 @@ function extractFromHtmlList(htmlText) {
         parentId: parentMatch ? (parentMatch[1].trim() || null) : inferredParent,
         title: "",
         status: statusMatch ? statusMatch[1].trim() : "draft",
+        difficulty: difficultyMatch ? difficultyMatch[1].trim() : null,
+        direction: directionMatch ? directionMatch[1].trim() : null,
         goal: "",
       };
       // 如果父节点尚未截取自身文本，则在遇到首个子 <li> 或 <ul> 前记录截断点
@@ -463,6 +540,8 @@ export function renderProjectTreeHtml({ project, tasks = [], progress = null, su
       parentId: t.parentId || null,
       title: t.title,
       status: t.status,
+      difficulty: normalizeTaskDifficulty(t.difficulty),
+      direction: normalizeTaskDirection(t.direction),
       dependsOn: t.dependsOn || [],
       goal: t.contract?.goal || "",
       nonGoals: t.contract?.nonGoals || [],
@@ -470,6 +549,9 @@ export function renderProjectTreeHtml({ project, tasks = [], progress = null, su
       contextFiles: t.contract?.contextFiles || [],
       allowedPaths: t.contract?.allowedPaths || [],
       verifyCommands: t.contract?.verifyCommands || [],
+      verificationPolicy: t.contract?.verificationPolicy || "layered",
+      ...(t.completionSource === "ai" || t.completionSource === "human" ? { completionSource: t.completionSource } : {}),
+      ...(t.completionMeta && typeof t.completionMeta === "object" ? { completionMeta: t.completionMeta } : {}),
     })),
   };
 
@@ -493,25 +575,41 @@ export function renderProjectTreeHtml({ project, tasks = [], progress = null, su
     draft: "#93a7b8",
   };
 
-  function renderBranch(parentKey) {
+  function renderBranch(parentKey, depth = 0, open = true) {
     const items = byParent.get(parentKey) || [];
     if (!items.length) return "";
-    return `<ul>\n${items
+    const ulCls = depth === 0 ? "" : ` class="subtree${open ? "" : " is-collapsed"}"`;
+    return `<ul${ulCls}>\n${items
       .map((t) => {
-        const color = statusColor[t.status] || "#93a7b8";
         const paths = (t.contract?.allowedPaths || []).map((p) => `<code>${escapeHtml(p)}</code>`).join(" ");
         const deps = (t.dependsOn || []).length ? `<span class="meta">依赖：${escapeHtml(t.dependsOn.join(", "))}</span>` : "";
-        const sub = renderBranch(t.id);
+        const kids = byParent.get(t.id) || [];
+        const hasKids = kids.length > 0;
+        const leafStats = hasKids ? computeSubtreeLeafStats(tasks, t.id, byParent) : null;
+        // 默认开合：顶层全部叶子已完成的阶段默认收起，其余默认展开（纯静态阅读默认值，用户可在页面内切换并本地记忆）
+        const childOpen = !(depth === 0 && leafStats && leafStats.total > 0 && leafStats.done === leafStats.total);
+        const sub = renderBranch(t.id, depth + 1, childOpen);
         const isDone = t.status === "done";
-        const statusLabel = isDone ? "已完成" : t.status;
-        const checkSvg = isDone
+        const isAiDone = isDone && t.completionSource === "ai";
+        const aggregateDone = !isDone && Boolean(leafStats && leafStats.total > 0 && leafStats.done === leafStats.total);
+        const aggregateAiDone = aggregateDone && leafStats.aiDone > 0;
+        const showComplete = isDone || aggregateDone;
+        const statusLabel = showComplete ? (isAiDone || aggregateAiDone ? "完成AI" : "已完成") : t.status;
+        const pillColor = showComplete ? "#6ee7c0" : (statusColor[t.status] || "#93a7b8");
+        const pillTitle = aggregateDone ? ` title="全部 ${leafStats.done}/${leafStats.total} 个有效子任务已完成${aggregateAiDone ? "（含 AI 完成标注）" : ""}"` : "";
+        const toggleHtml = hasKids
+          ? `<button type="button" class="tree-toggle${childOpen ? "" : " is-closed"}" data-tree-toggle="${escapeHtml(t.id)}" aria-expanded="${childOpen}" aria-label="${childOpen ? "收起" : "展开"}子任务：${escapeHtml(t.title)}" title="${childOpen ? "收起子任务" : "展开子任务"}"></button>`
+          : `<span class="tree-toggle-space" aria-hidden="true"></span>`;
+        const checkSvg = showComplete
           ? `<span class="task-check done" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="rgba(130,184,154,.2)" stroke="#82B89A" stroke-width="1.5"/><path d="M5.1 8.15L7.1 10.15L11.05 5.95" fill="none" stroke="#82B89A" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`
           : `<span class="task-check" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>`;
-        return `  <li data-task-id="${escapeHtml(t.id)}" data-parent-id="${escapeHtml(t.parentId || "")}" data-status="${escapeHtml(t.status)}">
-    <div class="node"${isDone ? ' style="border-color:rgba(130,184,154,.42);"' : ""}>
+        const diffVal = normalizeTaskDifficulty(t.difficulty);
+        const dirVal = normalizeTaskDirection(t.direction);
+        return `  <li data-task-id="${escapeHtml(t.id)}" data-parent-id="${escapeHtml(t.parentId || "")}" data-status="${escapeHtml(t.status)}" data-difficulty="${diffVal !== null ? escapeHtml(diffVal) : ""}" data-direction="${escapeHtml(dirVal || "")}">
+    <div class="node"${showComplete ? ' style="border-color:rgba(130,184,154,.42);"' : ""}>
       <div class="node-head">
-        <strong class="node-title">${checkSvg}<span>${escapeHtml(t.title)}</span></strong>
-        <span class="pill" style="color:${color};border-color:${color}55;">${escapeHtml(statusLabel)}</span>
+        <strong class="node-title">${toggleHtml}${checkSvg}<span>${escapeHtml(t.title)}</span></strong>
+        <span class="pill${isAiDone || aggregateAiDone ? " pill-ai-done" : ""}"${pillTitle} style="color:${pillColor};border-color:${pillColor}55;">${escapeHtml(statusLabel)}</span>
       </div>
       ${t.contract?.goal ? `<p class="goal">${escapeHtml(t.contract.goal)}</p>` : ""}
       ${paths || deps ? `<div class="foot">${paths} ${deps}</div>` : ""}
@@ -550,6 +648,15 @@ ${sub}
     .task-check { width:16px; height:16px; display:inline-flex; align-items:center; justify-content:center; color:var(--muted); flex:0 0 16px; }
     .task-check svg { width:16px; height:16px; display:block; }
     .pill { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); }
+    .pill-ai-done { background:rgba(110,231,192,.14); font-weight:650; }
+    ul.is-collapsed { display:none; }
+    .tree-toggle { width:14px; height:16px; padding:0; border:0; background:transparent; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; flex:0 0 14px; color:var(--muted); }
+    .tree-toggle::before { content:""; width:0; height:0; border-left:5px solid currentColor; border-top:4px solid transparent; border-bottom:4px solid transparent; transform:rotate(90deg); transition:transform .12s; }
+    .tree-toggle.is-closed::before { transform:rotate(0deg); }
+    .tree-toggle-space { display:inline-block; width:14px; height:16px; flex:0 0 14px; }
+    .tree-actions { display:flex; gap:8px; margin-top:10px; }
+    .tree-actions button { background:rgba(255,255,255,.05); color:var(--muted); border:1px solid var(--line); border-radius:6px; font-size:12px; padding:2px 10px; cursor:pointer; }
+    .tree-actions button:hover { color:var(--text); border-color:var(--mint); }
     .goal { margin:6px 0 0; color:var(--muted); font-size:13px; }
     .foot { margin-top:7px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); }
     code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11px; background:rgba(114,183,255,.1); padding:1px 6px; border-radius:5px; color:#cfe6ff; }
@@ -562,11 +669,74 @@ ${sub}
       <h1>${escapeHtml(project?.name || "ProjectShow")} · 工程进度树</h1>
       <p class="sub">${escapeHtml(embedded.summary)} · 来源：${escapeHtml(generatedBy)} · 真实叶进度：${progress?.doneLeaves ?? 0}/${progress?.validLeaves ?? 0} (${pct}%)</p>
       <div class="bar"><i></i></div>
+      <div class="tree-actions"><button type="button" data-tree-bulk="expand">全部展开</button><button type="button" data-tree-bulk="collapse">全部收起</button></div>
     </header>
-    ${renderBranch("__root__")}
+    ${renderBranch("__root__", 0, true)}
   </div>
   <script type="application/json" id="projectshow-tree">
 ${safeJson}
+  </script>
+  <script>
+  (function () {
+    "use strict";
+    // 纯只读视图折叠：只切换子 ul 的 is-collapsed 显隐 class，绝不修改 #projectshow-tree 或 data-status 等数据属性
+    var storeKey = "ps-html-tree-collapsed:" + ${JSON.stringify(project?.id || "default")};
+    function childrenUl(li) {
+      for (var i = 0; i < li.children.length; i++) {
+        if (li.children[i].tagName === "UL") return li.children[i];
+      }
+      return null;
+    }
+    function setBtnState(btn, collapse) {
+      var li = btn.closest("li");
+      if (!li) return;
+      var ul = childrenUl(li);
+      if (ul) ul.classList.toggle("is-collapsed", collapse);
+      btn.classList.toggle("is-closed", collapse);
+      btn.setAttribute("aria-expanded", String(!collapse));
+      btn.title = collapse ? "展开子任务" : "收起子任务";
+      btn.setAttribute("aria-label", (collapse ? "展开" : "收起") + "子任务");
+    }
+    function persistState() {
+      try {
+        var closed = [];
+        document.querySelectorAll(".tree-toggle").forEach(function (b) {
+          if (b.getAttribute("aria-expanded") === "false") closed.push(b.getAttribute("data-tree-toggle"));
+        });
+        localStorage.setItem(storeKey, JSON.stringify(closed));
+      } catch (e) {}
+    }
+    function findBtnById(id) {
+      var all = document.querySelectorAll(".tree-toggle");
+      for (var i = 0; i < all.length; i++) if (all[i].getAttribute("data-tree-toggle") === id) return all[i];
+      return null;
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem(storeKey) || "null");
+      if (Array.isArray(saved)) {
+        saved.forEach(function (id) { var b = findBtnById(id); if (b) setBtnState(b, true); });
+      }
+    } catch (e) {}
+    document.addEventListener("click", function (ev) {
+      var target = ev.target;
+      if (!target || !target.closest) return;
+      var toggle = target.closest(".tree-toggle");
+      if (toggle) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setBtnState(toggle, toggle.getAttribute("aria-expanded") !== "false");
+        persistState();
+        return;
+      }
+      var bulk = target.closest("[data-tree-bulk]");
+      if (bulk) {
+        ev.preventDefault();
+        var expand = bulk.getAttribute("data-tree-bulk") === "expand";
+        document.querySelectorAll(".tree-toggle").forEach(function (b) { setBtnState(b, !expand); });
+        persistState();
+      }
+    });
+  })();
   </script>
 </body>
 </html>

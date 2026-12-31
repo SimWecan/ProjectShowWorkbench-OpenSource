@@ -247,8 +247,13 @@ test("消息 taskId 关联：@新功能 创建草稿任务的编排回复可按�
 });
 
 test("前端契约：长按气泡 / 拖拽分配 / 执行者选择器与气泡样式已接线", () => {
-  const js = fs.readFileSync(path.join(ROOT, "web", "console", "main.js"), "utf8");
+  const mainJs = fs.readFileSync(path.join(ROOT, "web", "console", "main.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT, "web", "console", "task-interactions.js"), "utf8");
   const html = fs.readFileSync(path.join(ROOT, "web", "console.html"), "utf8");
+
+  assert.match(mainJs, /import\("\/web\/console\/task-interactions\.js"\)/);
+  assert.match(mainJs, /createTaskInteractions\(/);
+  assert.match(mainJs, /attachTaskRowGestures\(btn, t\)/);
 
   // 长按阈值、手势、节点旁 AI 徽章浮层与右键等价入口
   assert.match(js, /TASK_LONG_PRESS_MS\s*=\s*480/);
@@ -282,7 +287,7 @@ test("前端契约：长按气泡 / 拖拽分配 / 执行者选择器与气泡�
   assert.match(html, /\.bubble-text\s*\{/);
   assert.match(html, /\.drag-ghost\s*\{/);
   assert.match(html, /\.exec-select:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/);
-  assert.match(js, /task-assignee/);
+  assert.match(mainJs, /task-assignee/);
 });
 
 async function waitFor(fn, { timeoutMs = 6000, intervalMs = 50 } = {}) {
@@ -300,10 +305,12 @@ test("分配并派工：真正把任务推送给 L4 API 成员并回传成果、
   const repoDir = makeRepo(tmpRoot);
   const dataDir = path.join(tmpRoot, "data");
 
+  const efforts = [];
   const mockApi = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      efforts.push(JSON.parse(Buffer.concat(chunks)).reasoning_effort);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         choices: [{ message: { content: "已完成任务并自测通过。" } }],
@@ -323,7 +330,7 @@ test("分配并派工：真正把任务推送给 L4 API 成员并回传成果、
     const projectId = proj.data.project.id;
 
     const memberRes = await apiFetch(baseUrl, info.token, "POST", "/api/members", {
-      name: "ApiBot",
+      name: "ApiBot", thinkingLevel: "high", provider: "custom",
       kind: "api",
       baseUrl: `http://127.0.0.1:${mockPort}`,
       model: "mock-model",
@@ -333,7 +340,7 @@ test("分配并派工：真正把任务推送给 L4 API 成员并回传成果、
     const memberId = memberRes.data.member.id;
 
     const created = await apiFetch(baseUrl, info.token, "POST", `/api/projects/${projectId}/tasks`, {
-      title: "真实派工任务",
+      title: "真实派工任务", kind: "report", // API 文本交付，代码派工另需核验提交
       status: "ready",
       contract: { goal: "验证任务真正送达 AI", allowedPaths: ["core.mjs"], verifyCommands: ["npm test"] },
     });
@@ -376,7 +383,8 @@ test("分配并派工：真正把任务推送给 L4 API 成员并回传成果、
     // 重派沿用 worktree，但旧轮次审批不能完成新成果。
     const o = app.orchestrator;
     const permission = o.interactionBroker.createRequest({ taskId, kind: "permission" }).record;
-    const retry = o.dispatchTaskToMember(taskId, { memberId });
+    assert.throws(() => o.dispatchTaskToMember(taskId, { memberId, thinkingLevel: "invalid" }), /档位/);
+    const retry = o.dispatchTaskToMember(taskId, { memberId, thinkingLevel: "low" });
     assert.equal(retry.run.id, req.runId);
     assert.notEqual(retry.task.supervision.attemptId, taskNow.supervision.attemptId);
     assert.equal(retry.run.delivery, null);
@@ -393,9 +401,14 @@ test("分配并派工：真正把任务推送给 L4 API 成员并回传成果、
     o.setApprovalPolicy("direct_trust");
     const trusted = o.dispatchTaskToMember(taskId, { memberId });
     assert.equal(trusted.task.activeRunId, req.runId);
-    assert.ok(await waitFor(() => trusted.task.status === "done"));
+    assert.ok(await waitFor(() => trusted.task.status === "pending_review"));
+    const approvalId = trusted.task.supervision.requestId;
+    assert.ok(approvalId);
+    assert.equal(o.resolveInteractionAndSync(approvalId, { action: "approve" }).ok, true);
+    assert.equal(trusted.task.status, "done");
+    assert.deepEqual(efforts, ["high", "low", "high"], "T5 单次选择的实际请求档位不改变成员默认值");
     assert.equal(trusted.task.supervision.phase, "done");
-    assert.equal(trusted.task.supervision.approvedBy, "direct_trust");
+    assert.equal(trusted.task.supervision.approvedBy, "user");
     assert.deepEqual(o.interactionBroker.listPending(), []);
   } finally {
     await app.stop();

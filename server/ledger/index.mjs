@@ -21,6 +21,9 @@ import {
   lookupModelRateUsd,
   computeRecordCostUsd,
   convertUsdToCurrency,
+  normalizeEffectiveDate,
+  normalizePricingSchedule,
+  resolveCustomPricingForDate,
 } from "./pricing.mjs";
 import {
   toLocalDayKey,
@@ -175,6 +178,7 @@ export function createTokenLedger({
     usdToCnyRate: DEFAULT_EXCHANGE_RATES.CNY,
     rates: { ...DEFAULT_EXCHANGE_RATES },
     customPricing: {},
+    pricingSchedule: [],
     localLogPaths: [],
     enableLocalLogFusion: false,
     enableWorkspaceAiScan: false,
@@ -192,6 +196,7 @@ export function createTokenLedger({
           usdToCnyRate: rates.CNY,
           rates,
           customPricing: saved.customPricing && typeof saved.customPricing === "object" ? saved.customPricing : {},
+          pricingSchedule: normalizePricingSchedule(saved.pricingSchedule),
           localLogPaths: Array.isArray(saved.localLogPaths) ? saved.localLogPaths : [],
           enableLocalLogFusion: Boolean(saved.enableLocalLogFusion),
           enableWorkspaceAiScan: Boolean(saved.enableWorkspaceAiScan),
@@ -228,6 +233,7 @@ export function createTokenLedger({
       usdToCnyRate: config.rates.CNY,
       rates: { ...config.rates },
       customPricing: { ...config.customPricing },
+      pricingSchedule: JSON.parse(JSON.stringify(normalizePricingSchedule(config.pricingSchedule))),
       defaultPricing: { ...DEFAULT_MODEL_PRICING_USD_PER_1M },
       localLogPaths: [...config.localLogPaths],
       enableLocalLogFusion: Boolean(config.enableLocalLogFusion),
@@ -253,7 +259,14 @@ export function createTokenLedger({
       );
       config.usdToCnyRate = config.rates.CNY;
     }
+    let shouldRecalcPricing = false;
+    let recalcFromDate = "";
     if (patch.customPricing && typeof patch.customPricing === "object") {
+      const rawEffective = String(patch.pricingEffectiveFrom ?? "").trim();
+      const effectiveFrom = normalizeEffectiveDate(rawEffective);
+      if (rawEffective && !effectiveFrom) {
+        throw Object.assign(new Error("pricingEffectiveFrom 必须是有效的 YYYY-MM-DD 日期"), { statusCode: 400 });
+      }
       const next = {};
       for (const [k, v] of Object.entries(patch.customPricing)) {
         if (!k || !v || typeof v !== "object") continue;
@@ -264,7 +277,30 @@ export function createTokenLedger({
           ...(v.cacheWrite !== undefined ? { cacheWrite: Math.max(0, Number(v.cacheWrite) || 0) } : {}),
         };
       }
-      config.customPricing = next;
+      if (effectiveFrom) {
+        // 分段调价：effectiveFrom 之前保留原单价快照，仅重算该日期及之后的账单
+        const priorSchedule = normalizePricingSchedule(config.pricingSchedule);
+        const kept = priorSchedule.filter((s) => s.effectiveFrom < effectiveFrom);
+        const later = priorSchedule.filter((s) => s.effectiveFrom > effectiveFrom);
+        if (!kept.length || kept[0].effectiveFrom !== "1970-01-01") {
+          const initialCustom = kept.length
+            ? resolveCustomPricingForDate(config.customPricing, priorSchedule, kept[0].effectiveFrom)
+            : config.customPricing;
+          kept.unshift({ effectiveFrom: "1970-01-01", customPricing: JSON.parse(JSON.stringify(initialCustom)) });
+        }
+        config.pricingSchedule = [...kept, { effectiveFrom, customPricing: next }, ...later]
+          .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+        config.customPricing = resolveCustomPricingForDate(next, config.pricingSchedule, dayKeyFromIso(new Date()));
+        recalcFromDate = effectiveFrom;
+      } else {
+        config.customPricing = next;
+        config.pricingSchedule = [];
+      }
+      shouldRecalcPricing = true;
+    } else if (Array.isArray(patch.pricingSchedule)) {
+      config.pricingSchedule = normalizePricingSchedule(patch.pricingSchedule);
+      config.customPricing = resolveCustomPricingForDate(config.customPricing, config.pricingSchedule, dayKeyFromIso(new Date()));
+      shouldRecalcPricing = true;
     }
     if (Array.isArray(patch.localLogPaths)) {
       config.localLogPaths = patch.localLogPaths
@@ -284,8 +320,8 @@ export function createTokenLedger({
       config.enableWorkspaceAiScan = Boolean(patch.enableWorkspaceAiScan);
     }
     writeJsonAtomic(configFile, config);
-    if (patch.customPricing !== undefined) {
-      recalculateNativeRecords();
+    if (shouldRecalcPricing) {
+      recalculateNativeRecords({ fromDate: recalcFromDate });
     }
     if (typeof onEvent === "function") {
       onEvent("ledger.config.updated", { config: getConfig() });
@@ -293,8 +329,8 @@ export function createTokenLedger({
     return getConfig();
   }
 
-  /** 按当前最新 customPricing 重新计算并回写所有已落盘的原生按日账单记录 */
-  function recalculateNativeRecords() {
+  /** 按分段生效单价重算并回写原生按日账单；fromDate 之前的记录保留原费用不动 */
+  function recalculateNativeRecords({ fromDate = "" } = {}) {
     let filesUpdated = 0;
     let recordsUpdated = 0;
     let totalRecords = 0;
@@ -310,6 +346,8 @@ export function createTokenLedger({
       let changed = false;
       const nextRecords = parsed.records.map((r) => {
         if (!r || typeof r !== "object") return r;
+        const recDay = r.ts ? toLocalDayKey(r.ts) : "";
+        if (fromDate && recDay && recDay < fromDate) return r;
         totalRecords += 1;
         const client = inferClientFromEntry(r);
         const isLocalZeroCost = Boolean(r.isLocalZeroCost || client === "secretary-local");
@@ -321,7 +359,7 @@ export function createTokenLedger({
         const nextCostUsd = computeRecordCostUsd(
           { inputTokens, outputTokens, cachedTokens, cacheWriteTokens },
           r.model,
-          { isLocalZeroCost, customPricing: config.customPricing }
+          { isLocalZeroCost, customPricing: config.customPricing, pricingSchedule: config.pricingSchedule, date: recDay }
         );
         if (Math.abs((Number(r.costUsd) || 0) - nextCostUsd) > 1e-8 || r.totalTokens !== totalTokens) {
           changed = true;
@@ -515,6 +553,8 @@ export function createTokenLedger({
         todayCostUsd += computeRecordCostUsd(r, r.model, {
           isLocalZeroCost: Boolean(r.isLocalZeroCost || inferClientFromEntry(r) === "secretary-local"),
           customPricing: config.customPricing,
+          pricingSchedule: config.pricingSchedule,
+          date: todayKey,
         });
       }
       let taskWarning = null;
@@ -774,6 +814,7 @@ export function createTokenLedger({
       ? reconcileThinkingDesktopRecords(nativeRecords, cliRecords, referenceRecords, {
           coveredDates: liveTd.coveredDates,
           customPricing: config.customPricing,
+          pricingSchedule: config.pricingSchedule,
         })
       : mergeAndDeduplicateRecords(nativeRecords, cliRecords);
     return {
@@ -810,6 +851,7 @@ export function createTokenLedger({
       rates: config.rates,
       usdToCnyRate: config.rates.CNY,
       customPricing: config.customPricing,
+      pricingSchedule: config.pricingSchedule,
       projectId,
       workspaceId,
       client,
@@ -822,6 +864,7 @@ export function createTokenLedger({
       rates: config.rates,
       usdToCnyRate: config.rates.CNY,
       customPricing: config.customPricing,
+      pricingSchedule: config.pricingSchedule,
       startDate,
       endDate,
       compareTotals: summary.totals,
@@ -850,6 +893,7 @@ export function createTokenLedger({
     const summary = analyzeLedgerRecords(loaded.records, {
       projects: currentProjects(), tasks: currentTasks(), currency: config.currency,
       rates: config.rates, usdToCnyRate: config.rates.CNY, customPricing: config.customPricing,
+      pricingSchedule: config.pricingSchedule,
       startDate: date, endDate: date,
     });
     const compact = ({ totalTokens, cost, calls }) => ({ totalTokens, cost, calls });

@@ -1,6 +1,7 @@
+import { escapeHtml } from "./dom.js";
+import { findRootBatch } from "./tree-batch-ui.js";
 import { currentCollisions } from "./flow-lines.js";
 
-// The board shows live tasks plus one explicitly opened task. Selection alone never opens a card.
 const ACTIVE_RUNTIME_STATUSES = new Set([
   "running",
   "pending_review",
@@ -44,34 +45,16 @@ export function formatCompactNumber(num) {
 const STOPPABLE_STATUSES = new Set(["running", "waiting_user", "disconnected"]);
 export const AUTO_COLLAPSE_IDLE_MS = 20_000;
 
-/**
- * P3.6 中栏状态卡片 20s 无操作自动收拢管理器（纯状态机 + 可注入时钟/定时器，零依赖可单测）
- * - 任一卡片进入新状态（status / health 变更）自动展开并重新开始 20s 驻留计时；
- * - 用户悬停、聚焦、点击、展开详情或处于防误触二次确认时暂停收拢，离开后重新计时；
- * - 20s 无操作后平滑收拢为简洁单行信息栏；点击或状态变化时立即展开。
- */
-export function createCardAutoCollapseManager({
-  idleMs = AUTO_COLLAPSE_IDLE_MS,
-  now = () => Date.now(),
-  setTimer = (fn, ms) => setTimeout(fn, ms),
-  clearTimer = (id) => clearTimeout(id),
-  onAutoCollapse = null,
-} = {}) {
-  const entries = new Map(); // taskId -> { stateKey, collapsed, lastInteractionAt, timerId }
-  const pinned = new Set(); // 当前悬停/聚焦/交互中的 taskId
-
+export function createCardAutoCollapseManager({ idleMs = AUTO_COLLAPSE_IDLE_MS, now = () => Date.now(),
+  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), onAutoCollapse = null } = {}) {
+  const entries = new Map(), pinned = new Set();
   function clearEntryTimer(entry) {
-    if (entry?.timerId != null) {
-      clearTimer(entry.timerId);
-      entry.timerId = null;
-    }
+    if (entry?.timerId != null) { clearTimer(entry.timerId); entry.timerId = null; }
   }
-
   function armTimer(taskId, entry) {
     clearEntryTimer(entry);
     if (entry.collapsed || pinned.has(taskId) || !Number.isFinite(idleMs) || idleMs <= 0) return;
-    const elapsed = Math.max(0, now() - entry.lastInteractionAt);
-    const remaining = Math.max(0, idleMs - elapsed);
+    const remaining = Math.max(0, idleMs - Math.max(0, now() - entry.lastInteractionAt));
     entry.timerId = setTimer(() => {
       entry.timerId = null;
       if (pinned.has(taskId) || entry.collapsed) return;
@@ -79,153 +62,81 @@ export function createCardAutoCollapseManager({
       onAutoCollapse?.(taskId);
     }, remaining);
   }
-
   function sync(items = []) {
     const seen = new Set();
     let changed = false;
     for (const item of items) {
       if (!item?.id) continue;
       seen.add(item.id);
-      const stateKey = String(item.stateKey || "");
-      const lockExpanded = Boolean(item.lockExpanded);
+      const stateKey = String(item.stateKey || ""), lockExpanded = Boolean(item.lockExpanded);
       let entry = entries.get(item.id);
       if (!entry) {
-        entry = {
-          stateKey,
-          collapsed: false,
-          lastInteractionAt: now(),
-          timerId: null,
-        };
+        entry = { stateKey, collapsed: false, lastInteractionAt: now(), timerId: null };
         entries.set(item.id, entry);
       } else if (entry.stateKey !== stateKey) {
-        // 状态或健康态发生变化：立即自动展开并重置 20s 计时
         entry.stateKey = stateKey;
-        if (entry.collapsed) {
-          entry.collapsed = false;
-          changed = true;
-        }
+        if (entry.collapsed) { entry.collapsed = false; changed = true; }
         entry.lastInteractionAt = now();
       }
       if (lockExpanded) {
-        if (entry.collapsed) {
-          entry.collapsed = false;
-          changed = true;
-        }
+        if (entry.collapsed) { entry.collapsed = false; changed = true; }
         clearEntryTimer(entry);
-      } else if (!entry.collapsed) {
-        armTimer(item.id, entry);
-      }
+      } else if (!entry.collapsed) armTimer(item.id, entry);
     }
-    for (const [id, entry] of entries) {
-      if (!seen.has(id)) {
-        clearEntryTimer(entry);
-        entries.delete(id);
-        pinned.delete(id);
-      }
+    for (const [id, entry] of entries) if (!seen.has(id)) {
+      clearEntryTimer(entry); entries.delete(id); pinned.delete(id);
     }
     return changed;
   }
-
-  function isCollapsed(taskId) {
-    return Boolean(entries.get(taskId)?.collapsed);
-  }
-
   function touch(taskId, { expand = false } = {}) {
     const entry = entries.get(taskId);
     if (!entry) return false;
     let changed = false;
     entry.lastInteractionAt = now();
-    if (expand && entry.collapsed) {
-      entry.collapsed = false;
-      changed = true;
-    }
+    if (expand && entry.collapsed) { entry.collapsed = false; changed = true; }
     if (!entry.collapsed) armTimer(taskId, entry);
     return changed;
   }
-
   function pin(taskId) {
     if (!taskId) return;
     pinned.add(taskId);
     const entry = entries.get(taskId);
-    if (entry) {
-      entry.lastInteractionAt = now();
-      clearEntryTimer(entry);
-    }
+    if (entry) { entry.lastInteractionAt = now(); clearEntryTimer(entry); }
   }
-
   function unpin(taskId) {
     if (!taskId) return;
     pinned.delete(taskId);
     const entry = entries.get(taskId);
-    if (entry && !entry.collapsed) {
-      entry.lastInteractionAt = now();
-      armTimer(taskId, entry);
-    }
+    if (entry && !entry.collapsed) { entry.lastInteractionAt = now(); armTimer(taskId, entry); }
   }
-
-  function expand(taskId) {
-    return touch(taskId, { expand: true });
-  }
-
   function collapse(taskId) {
     const entry = entries.get(taskId);
     if (!entry || entry.collapsed) return false;
-    clearEntryTimer(entry);
-    pinned.delete(taskId);
-    entry.collapsed = true;
+    clearEntryTimer(entry); pinned.delete(taskId); entry.collapsed = true;
     return true;
   }
-
   function clearAll() {
     for (const entry of entries.values()) clearEntryTimer(entry);
-    entries.clear();
-    pinned.clear();
+    entries.clear(); pinned.clear();
   }
-
-  return {
-    sync,
-    isCollapsed,
-    touch,
-    pin,
-    unpin,
-    expand,
-    collapse,
-    clearAll,
-    idleMs,
-  };
+  return { sync, isCollapsed: taskId => Boolean(entries.get(taskId)?.collapsed), touch, pin, unpin,
+    expand: taskId => touch(taskId, { expand: true }), collapse, clearAll, idleMs };
 }
 
 export function createTwoStepGuard({ windowMs = 3500 } = {}) {
   const armedUntil = new Map();
-
   function isArmed(key, now = Date.now()) {
     const exp = armedUntil.get(key);
     if (!exp) return false;
-    if (now > exp) {
-      armedUntil.delete(key);
-      return false;
-    }
+    if (now > exp) { armedUntil.delete(key); return false; }
     return true;
   }
-
   function armOrConfirm(key, now = Date.now()) {
-    if (isArmed(key, now)) {
-      armedUntil.delete(key);
-      return { confirmed: true, armed: false };
-    }
+    if (isArmed(key, now)) { armedUntil.delete(key); return { confirmed: true, armed: false }; }
     armedUntil.set(key, now + windowMs);
     return { confirmed: false, armed: true };
   }
-
-  function clear(key) {
-    armedUntil.delete(key);
-  }
-
-  function clearAll() {
-    armedUntil.clear();
-  }
-
-  return { isArmed, armOrConfirm, clear, clearAll, windowMs };
+  return { isArmed, armOrConfirm, clear: key => armedUntil.delete(key), clearAll: () => armedUntil.clear(), windowMs };
 }
 
 function isRuntimeTask(task) {
@@ -248,7 +159,7 @@ export function sortCardsByAnchorY(tasks = [], yMap = new Map(), telemetryByTask
   return [...tasks].sort((a, b) => {
     const ya = yMap.has(a.id) ? yMap.get(a.id) : null;
     const yb = yMap.has(b.id) ? yMap.get(b.id) : null;
-    if (ya !== null && yb !== null && Math.abs(ya - yb) > 2) return ya - yb;
+    if (ya !== null && yb !== null && ya !== yb) return ya - yb;
     if (ya !== null && yb === null) return -1;
     if (ya === null && yb !== null) return 1;
     const ha = HEALTH_PRIORITY[telemetryByTask?.[a.id]?.health || "idle"] ?? 3;
@@ -256,15 +167,6 @@ export function sortCardsByAnchorY(tasks = [], yMap = new Map(), telemetryByTask
     if (ha !== hb) return ha - hb;
     return String(a.id).localeCompare(String(b.id));
   });
-}
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 function collisionBanner(peers) {
@@ -315,19 +217,48 @@ function deriveCardHealth(task, tel) {
   return "idle";
 }
 
+function resolveMember(task, members = []) {
+  if (!task.assignee) return null;
+  const found = members.find((m) => m.id === task.assignee || m.name === task.assignee) || null;
+  return (found?.canonicalMemberId && members.find((m) => m.id === found.canonicalMemberId)) || found;
+}
+
 function memberDisplayName(task, members = []) {
+  const resolved = resolveMember(task, members);
+  if (resolved?.name) return resolved.name;
   if (task.assigneeRef?.name) return task.assigneeRef.name;
-  if (task.assignee) {
-    const found = members.find((m) => m.id === task.assignee || m.name === task.assignee);
-    if (found) return found.name;
-    return task.assignee;
-  }
+  if (task.assignee) return task.assignee;
   return "未绑定执行者";
 }
 
-function resolveMember(task, members = []) {
-  if (!task.assignee) return null;
-  return members.find((m) => m.id === task.assignee || m.name === task.assignee) || null;
+const recoveryRunId = task => String(task?.activeRunId || task?.runs?.at(-1)?.id || "");
+
+export function createTaskRecoveryController({ getState, onChange } = {}) {
+  const entries = new Map();
+  let sequence = 0;
+  return {
+    begin(taskId) {
+      const state = getState?.() || {}, task = (state.tasks || []).find(t => t.id === taskId);
+      if (!state.currentProjectId || task?.projectId !== state.currentProjectId || task.status !== "failed" || entries.get(taskId)?.pending) return null;
+      const entry = { requestId: ++sequence, projectId: state.currentProjectId, runId: recoveryRunId(task), pending: true, feedback: null };
+      entries.set(taskId, entry);
+      onChange?.();
+      return { ...entry };
+    },
+    finish(taskId, requestId, outcome = {}) {
+      const entry = entries.get(taskId), state = getState?.() || {}, task = (state.tasks || []).find(t => t.id === taskId);
+      if (!entry?.pending || entry.requestId !== requestId || state.currentProjectId !== entry.projectId || !task || recoveryRunId(task) !== entry.runId ||
+          (task.status !== "failed" && !(outcome.recovered && task.status === "pending_review") && !(outcome.monitoring && task.status === "running"))) return null;
+      const recovered = !!outcome.recovered;
+      const message = outcome.error ? `检查失败：${outcome.error}` : outcome.message || "未发现 Worktree 改动，任务仍保持失败。";
+      entry.pending = false;
+      entry.feedback = { recovered, error: !!outcome.error, message };
+      onChange?.();
+      return { recovered, message, outcome };
+    },
+    get: taskId => entries.get(taskId) || null,
+    clear: () => entries.clear(),
+  };
 }
 
 export function createWorkerBoard({
@@ -343,10 +274,14 @@ export function createWorkerBoard({
   buildTaskDetails,
   onStopTask,
   onWithdrawTask,
+  onRecoverTask,
   onStopAllTasks,
   onVerifyScope,
   onOpenReview,
+  onOpenHistory,
   onRefreshTelemetry,
+  onOpenWorkspaceChanges,
+  onOpenCodeStats,
   onPreviewFile,
   onLayoutChange,
   onCardTransition,
@@ -360,6 +295,7 @@ export function createWorkerBoard({
   const reworkHighlights = new Map(); // taskId -> { rework, timerId }
   const cardNodes = new Map();
   let projectId;
+  const taskRecovery = createTaskRecoveryController({ getState, onChange: () => renderBoard() });
 
   function prefersReducedMotion() {
     return typeof window !== "undefined" &&
@@ -386,6 +322,7 @@ export function createWorkerBoard({
       if (entry?.timerId) clearTimeout(entry.timerId);
     }
     reworkHighlights.clear();
+    taskRecovery.clear();
     guard.clearAll();
     autoCollapse.clearAll();
     activeHoverId = "";
@@ -394,7 +331,6 @@ export function createWorkerBoard({
     boardEl.replaceChildren();
   }
 
-  /** P4.3 合入通过后：中栏任务卡播放完成态收口退场动效后再平滑移除 */
   function triggerCardExit(taskId, { durationMs = 440 } = {}) {
     if (!taskId) return false;
     const card = cardNodes.get(taskId);
@@ -424,7 +360,6 @@ export function createWorkerBoard({
     return true;
   }
 
-  /** P4.3 打回返工后：立即重新展开中栏卡片并高亮返工执行态（不含任何审批操作，严格遵守 P3.3） */
   function highlightReworkCard(taskId, rework = null, { durationMs = 2600 } = {}) {
     if (!taskId) return false;
     const prev = reworkHighlights.get(taskId);
@@ -477,17 +412,15 @@ export function createWorkerBoard({
       telemetryBarEl.innerHTML = `<span class="tel-pill muted">未选择工程</span>`;
       return;
     }
-    if (!tel) {
-      telemetryBarEl.innerHTML = `
-        <span class="tel-pill muted">正在采集工作区客观遥测…</span>
-        <button type="button" class="tel-refresh-btn" data-action="refresh-telemetry" title="立即刷新 Git 与范围遥测">↻</button>
-      `;
+    const refresh = '<button type="button" class="tel-refresh-btn" data-action="refresh-telemetry" title="重新核验">↻</button>';
+    if (!tel || tel.error) {
+      telemetryBarEl.innerHTML = `<span class="tel-pill ${tel ? "alert" : "muted"}">${escapeHtml(tel?.error || "正在核验工程…")}</span>${refresh}`;
       return;
     }
     const collisionCount = (collisions || currentCollisions(tel, st.tasks)).length;
     const root = tel.workspace || tel.root || {};
     const summary = tel.summary || {};
-    const branch = root.branch || "HEAD";
+    const branch = root.isGit ? root.branch || "HEAD" : "非 Git";
     const changed = Number(root.changedCount) || 0;
     const added = Number(root.addedLines) || 0;
     const deleted = Number(root.deletedLines) || 0;
@@ -498,9 +431,9 @@ export function createWorkerBoard({
 
     telemetryBarEl.innerHTML = `
       <span class="tel-pill branch" title="当前 Git 分支">⎇ ${escapeHtml(branch)}</span>
-      <span class="tel-pill ${changed > 0 ? "dirty" : "clean"}" title="工作区未提交变动文件数">
-        ${changed > 0 ? `${changed} 改动` : "工作区干净"}
-      </span>
+      <button type="button" class="tel-pill tel-pill-btn ${changed > 0 ? "dirty" : "clean"}" data-action="open-workspace-changes" aria-haspopup="dialog" title="${changed > 0 ? `点击查看工作区 ${changed} 个文件的改动对照` : "工作区干净 · 点击查看改动对照"}">
+        ${!root.isGit ? "无 Git 改动信息" : changed ? `${changed} 改动` : "工作区干净"}
+      </button>
       ${(added > 0 || deleted > 0) ? `
         <span class="tel-pill diff" title="累计行级改动">
           <span class="diff-add">+${added}</span><span class="diff-del">-${deleted}</span>
@@ -510,20 +443,9 @@ export function createWorkerBoard({
       ${active > 0 ? `<span class="tel-pill working" title="活跃执行中任务数">● ${active} 运行</span>` : ""}
       ${review > 0 ? `<span class="tel-pill review" title="待实证验收任务数">◎ ${review} 待验收</span>` : ""}
       ${tokens > 0 ? `<span class="tel-pill tokens" title="当前工程累计 Token">${formatCompactNumber(tokens)} tok</span>` : ""}
-      <button type="button" class="tel-refresh-btn" data-action="refresh-telemetry" title="立即刷新工作区遥测">↻</button>
+      <button type="button" class="tel-pill tel-pill-btn" data-action="open-code-stats" aria-haspopup="dialog" title="一键查看工程代码总行数与编程语言分布">代码统计 ${tel.sample?.stats.totalLines ?? ""}</button>
+      ${refresh}
     `;
-  }
-
-  function collectLeftAnchorYMap() {
-    const map = new Map();
-    if (!shellEl) return map;
-    for (const row of shellEl.querySelectorAll(".task-row[data-task-id]")) {
-      const id = row.dataset.taskId;
-      if (!id) continue;
-      const rect = row.getBoundingClientRect();
-      if (rect.height > 0) map.set(id, rect.top + rect.height / 2);
-    }
-    return map;
   }
 
   function renderBoard() {
@@ -553,9 +475,8 @@ export function createWorkerBoard({
       resetBoard();
     }
     const activeTasks = selectWorkbenchTasks(tasks, telemetryByTask, st.detailTaskId);
-    const sorted = sortCardsByAnchorY(activeTasks, collectLeftAnchorYMap(), telemetryByTask);
+    const sorted = sortCardsByAnchorY(activeTasks, shellEl?.querySelector("#task-tree-box")?.taskOrder, telemetryByTask);
 
-    // 同步 20s 状态驻留自动收拢计时器（状态/健康态变化自动展开；详情展开或二次确认武装中锁定不收拢）
     const collapseChanged = autoCollapse.sync(
       sorted.map((task) => {
         const runtime = isRuntimeTask(task);
@@ -563,10 +484,11 @@ export function createWorkerBoard({
         const health = deriveCardHealth(task, tTel);
         const oosCount = tTel?.outOfScopeFiles?.length || 0;
         const armed = guard.isArmed(`stop:${task.id}`) || guard.isArmed(`withdraw:${task.id}`);
+        const recovery = taskRecovery.get(task.id);
         return {
           id: task.id,
           stateKey: `${task.status}|${health}|${oosCount > 0 ? "oos" : "ok"}|${peersById.get(task.id)?.length || 0}`,
-          lockExpanded: !runtime || task.id === st.detailTaskId || armed || Boolean(stoppedByFuse(task)),
+          lockExpanded: !runtime || task.id === st.detailTaskId || armed || Boolean(stoppedByFuse(task)) || Boolean(recovery?.pending || recovery?.feedback),
         };
       })
     );
@@ -582,14 +504,19 @@ export function createWorkerBoard({
       const memberName = memberDisplayName(task, members);
       const memberTier = member?.tier || task.assigneeRef?.tier || "";
       const isSelected = task.id === selectedTaskId;
-      const statusText = stoppedByFuse(task) ? "已熔断" : STATUS_LABEL_MAP[task.status] || task.status;
+
 
       const changedFiles = tTel?.changedFiles || [];
       const outOfScopeFiles = tTel?.outOfScopeFiles || [];
       const added = Number(tTel?.addedLines) || 0;
       const deleted = Number(tTel?.deletedLines) || 0;
       const branch = tTel?.branch || (task.runs?.[task.runs.length - 1]?.branch) || "";
-      const monitorText = tTel?.monitorSummary || (
+      const git = task.status === "running" && task.supervision?.git;
+      const statusText = task.guiQueue ? "排队 #" + task.guiQueue.position : stoppedByFuse(task) ? "已熔断" : git?.needsCommit ? "待提交" : STATUS_LABEL_MAP[task.status] || task.status;
+      const monitorText = task.guiQueue ? "窗口空闲后自动派发" : git ? [
+        git.message, git.model === "online" ? "本地模型在线" : git.model === "waking" ? "唤醒模型中" : "Git 独立监测",
+        git.advice,
+      ].filter(Boolean).join(" · ") : tTel?.monitorSummary || (
         health === "working"
           ? "正在监听工作区文件改动与 Git 状态…"
           : health === "review"
@@ -610,7 +537,7 @@ export function createWorkerBoard({
         : "";
 
       const peers = peersById.get(task.id) || [];
-      const compactTelemetryText = peers.length
+      const compactTelemetryText = git && !peers.length && !outOfScopeFiles.length ? git.message : peers.length
         ? `同文件 ${peers.length} 组${outOfScopeFiles.length ? " · 越界 " + outOfScopeFiles.length : ""}`
         : outOfScopeFiles.length > 0
         ? `⚠ 越界 ${outOfScopeFiles.length}`
@@ -618,12 +545,16 @@ export function createWorkerBoard({
             ? `${changedFiles.length} 文件${(added > 0 || deleted > 0) ? ` +${added}/-${deleted}` : ""}`
             : (branch ? `⎇ ${branch}` : "监控中"));
 
-      const reviewBtnLabel = task.status === "running" && !task.supervision?.managed ? "送审验收" : "查看审批";
+      const reviewBtnLabel = git?.needsCommit ? "查看并补交" : git ? "查看改动" : task.status === "running" && !task.supervision?.managed ? "送审验收" : "查看审批";
       const canStop = STOPPABLE_STATUSES.has(task.status);
       const stopKey = `stop:${task.id}`;
       const withdrawKey = `withdraw:${task.id}`;
       const stopArmed = guard.isArmed(stopKey);
       const withdrawArmed = guard.isArmed(withdrawKey);
+      const recovery = task.status === "failed" ? taskRecovery.get(task.id) : null;
+      const recoveryPending = Boolean(recovery?.pending);
+      const recoveryFeedback = recovery?.feedback
+        ? `<div class="worker-alert-banner" data-recovery-feedback role="status">${escapeHtml(recovery.feedback.message)}</div>` : "";
 
       const isReworkPulse = reworkHighlights.has(task.id);
       const activeRework = reworkHighlights.get(task.id)?.rework ||
@@ -634,79 +565,83 @@ export function createWorkerBoard({
           </div>`
         : "";
 
+      const id = escapeHtml(task.id), title = escapeHtml(task.title), dataId = `data-task-id="${id}"`;
       const markup = `
-        <article class="worker-card health-${escapeHtml(health)}${isSelected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}${compact ? " is-compact" : ""}${isReworkPulse ? " is-rework-pulse" : ""}" data-worker-task-id="${escapeHtml(task.id)}" data-card-collapsed="${compact ? "true" : "false"}">
-          <span class="worker-anchor anchor-in" data-flow-card-in="${escapeHtml(task.id)}" aria-hidden="true"></span>
-          ${runtime ? `<span class="worker-anchor anchor-out" data-flow-card-out="${escapeHtml(task.id)}" aria-hidden="true"></span>` : ""}
+<article class="worker-card health-${escapeHtml(health)}${isSelected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}${compact ? " is-compact" : ""}${isReworkPulse ? " is-rework-pulse" : ""}" data-worker-task-id="${id}" data-card-collapsed="${compact ? "true" : "false"}">
+  <span class="worker-anchor anchor-in" data-flow-card-in="${id}" aria-hidden="true"></span>
+  ${runtime ? `<span class="worker-anchor anchor-out" data-flow-card-out="${id}" aria-hidden="true"></span>` : ""}
 
-          ${peers.length ? `<span class="worker-anchor" data-flow-collision="${escapeHtml(task.id)}"
-            style="top:${compact ? 10 : 23}px;right:-6px;border-color:var(--status-error)" aria-hidden="true"></span>` : ""}
-          <header class="worker-card-head">
-            <div class="worker-card-title-row">
-              <span class="worker-pulse health-${escapeHtml(health)}" aria-hidden="true"></span>
-              <span class="worker-card-title" title="${escapeHtml(task.title)}">${escapeHtml(task.title)}</span>
-              ${compact ? `<span class="worker-member-pill compact-inline" title="绑定执行者">${task.assignee ? "@" : ""}${escapeHtml(memberName)}</span>` : ""}
-              <span class="worker-status-pill health-${escapeHtml(health)}">${escapeHtml(statusText)}</span>
-              ${compact ? `<span class="worker-compact-telemetry${peers.length || outOfScopeFiles.length ? " is-alert" : ""}" title="${peers.length ? "展开查看同文件改动" : escapeHtml(monitorText)}">${escapeHtml(compactTelemetryText)}</span>` : ""}
-              ${compact ? `<button type="button" class="worker-btn compact-jump" data-action="focus-window" data-task-id="${escapeHtml(task.id)}" ${member ? "" : "disabled"} title="一键切到该 AI 的外部桌面窗口">跳至窗口</button>` : ""}
-              ${compact
-                ? `<button type="button" class="worker-btn primary compact-expand" data-action="expand-card" data-task-id="${escapeHtml(task.id)}" aria-expanded="false" title="展开完整状态卡">展开</button>`
-                : `<button type="button" class="worker-btn detail-toggle" data-action="toggle-details" aria-expanded="${expanded}">${expanded ? "收起" : "详情"}</button>`}
-            </div>
-            <div class="worker-card-collapsible">
-              <div class="worker-card-collapsible-inner">
-                <div class="worker-card-meta">
-                  <span class="worker-member-pill" title="绑定执行者">
-                    ${task.assignee ? "@" : ""}${escapeHtml(memberName)}${memberTier ? ` · ${escapeHtml(memberTier)}` : ""}
-                  </span>
-                  ${branch ? `<span class="worker-branch-pill" title="任务隔离分支">⎇ ${escapeHtml(branch)}</span>` : ""}
-                  ${runtime ? `<span class="worker-diff-pill" title="真实 Git 文件改动统计">
-                    ${changedFiles.length} 文件${(added > 0 || deleted > 0) ? ` · <em class="diff-add">+${added}</em> <em class="diff-del">-${deleted}</em>` : ""}
-                  </span>` : ""}
-                </div>
+  ${peers.length ? `<span class="worker-anchor" data-flow-collision="${id}"
+    style="top:${compact ? 10 : 23}px;right:-6px;border-color:var(--status-error)" aria-hidden="true"></span>` : ""}
+  <header class="worker-card-head">
+    <div class="worker-card-title-row">
+      <span class="worker-pulse health-${escapeHtml(health)}" aria-hidden="true"></span>
+      <span class="worker-card-title" title="${title}">${title}</span>
+      ${compact ? `<span class="worker-member-pill compact-inline" title="绑定执行者">${task.assignee ? "@" : ""}${escapeHtml(memberName)}</span>` : ""}
+      <span class="worker-status-pill health-${escapeHtml(health)}">${escapeHtml(statusText)}</span>
+      ${compact ? `<span class="worker-compact-telemetry${peers.length || outOfScopeFiles.length ? " is-alert" : ""}" title="${peers.length ? "展开查看同文件改动" : escapeHtml(monitorText)}">${escapeHtml(compactTelemetryText)}</span>` : ""}
+      ${compact ? `<button type="button" class="worker-btn compact-jump" data-action="focus-window" ${dataId} ${member ? "" : "disabled"} title="切换到执行者窗口">跳至窗口</button>` : ""}
+      ${!compact && task.status === "done" ? `<button type="button" class="worker-btn primary" data-action="open-history" ${dataId} data-changes-task="${id}" aria-haspopup="dialog" title="查看历史改动">变更历史</button>` : ""}
+      ${compact
+        ? `<button type="button" class="worker-btn primary compact-expand" data-action="expand-card" ${dataId} aria-expanded="false" title="展开完整状态卡">展开</button>`
+        : `<button type="button" class="worker-btn detail-toggle" data-action="toggle-details" aria-expanded="${expanded}">${expanded ? "收起" : "详情"}</button>`}
+    </div>
+    <div class="worker-card-collapsible">
+      <div class="worker-card-collapsible-inner">
+        <div class="worker-card-meta">
+          <span class="worker-member-pill" title="绑定执行者">
+            ${task.assignee ? "@" : ""}${escapeHtml(memberName)}${memberTier ? ` · ${escapeHtml(memberTier)}` : ""}
+          </span>
+          ${branch ? `<span class="worker-branch-pill" title="任务隔离分支">⎇ ${escapeHtml(branch)}</span>` : ""}
+          ${runtime ? `<span class="worker-diff-pill" title="真实 Git 文件改动统计">
+            ${changedFiles.length} 文件${(added > 0 || deleted > 0) ? ` · <em class="diff-add">+${added}</em> <em class="diff-del">-${deleted}</em>` : ""}
+          </span>` : ""}
+        </div>
 
-                ${fuseBanner(task, tTel)}
-                ${reworkBanner}
-                ${alertBanner}
-                ${collisionBanner(peers)}
+        ${fuseBanner(task, tTel)}
+        ${reworkBanner}
+        ${alertBanner}
+        ${recoveryFeedback}
+        ${collisionBanner(peers)}
 
-                ${changedFiles.length > 0 ? `
-                  <div class="worker-files-row">
-                    ${fileChips}
-                    ${moreCount > 0 ? `<span class="worker-file-more">+${moreCount}</span>` : ""}
-                  </div>` : ""}
+        ${changedFiles.length > 0 ? `
+          <div class="worker-files-row">
+            ${fileChips}
+            ${moreCount > 0 ? `<span class="worker-file-more">+${moreCount}</span>` : ""}
+          </div>` : ""}
 
-                ${runtime ? `<div class="worker-monitor-strip" data-monitor-slot="${escapeHtml(task.id)}">
-                  <span class="monitor-tag">遥测</span>
-                  <span class="monitor-text">${escapeHtml(monitorText)}</span>
-                </div>
+        ${runtime ? `<div class="worker-monitor-strip" data-monitor-slot="${id}">
+          <span class="monitor-tag">遥测</span>
+          <span class="monitor-text">${escapeHtml(monitorText)}</span>
+        </div>
 
-                <footer class="worker-card-actions">
-                  <div class="worker-actions-safe">
-                    ${canStop ? `
-                      <button type="button" class="worker-btn warn${stopArmed ? " is-armed" : ""}" data-action="stop-task" data-task-id="${escapeHtml(task.id)}" title="防误触二次确认：立即停止当前执行并保留工作区文件">
-                        ${stopArmed ? "确认停止？" : "停止"}
-                      </button>` : ""}
-                    <button type="button" class="worker-btn danger${withdrawArmed ? " is-armed" : ""}" data-action="withdraw-task" data-task-id="${escapeHtml(task.id)}" title="防误触二次确认：撤回误派发/误绑定，回归左栏待派工（保留工作区文件）">
-                      ${withdrawArmed ? "确认撤回？" : "撤回"}
-                    </button>
-                  </div>
-                  <div class="worker-actions-flow">
-                    <button type="button" class="worker-btn" data-action="focus-window" data-task-id="${escapeHtml(task.id)}" ${member ? "" : "disabled"} title="一键切到该 AI 的外部桌面窗口">
-                      跳至窗口
-                    </button>
-                    <button type="button" class="worker-btn" data-action="verify-scope" data-task-id="${escapeHtml(task.id)}" title="立即核验 Git Diff 与 allowedPaths 边界">
-                      核验 Scope
-                    </button>
-                    ${["running", "pending_review", "waiting_user"].includes(task.status) ? `<button type="button" class="worker-btn primary" data-action="open-review" data-task-id="${escapeHtml(task.id)}" title="${reviewBtnLabel}">
-                      ${reviewBtnLabel}
-                    </button>` : ""}
-                  </div>
-                </footer>` : ""}
-              </div>
-            </div>
-          </header>
-        </article>
+        <footer class="worker-card-actions">
+          <div class="worker-actions-safe">
+            ${canStop ? `
+              <button type="button" class="worker-btn warn${stopArmed ? " is-armed" : ""}" data-action="stop-task" ${dataId} title="再次确认停止，保留文件">
+                ${stopArmed ? "确认停止？" : "停止"}
+              </button>` : ""}
+            <button type="button" class="worker-btn danger${withdrawArmed ? " is-armed" : ""}" data-action="withdraw-task" ${dataId} title="再次确认撤回至待派工，保留文件">
+              ${withdrawArmed ? "确认撤回？" : "撤回"}
+            </button>
+            ${task.status === "failed" ? `<button type="button" class="worker-btn primary" data-action="recover-task" ${dataId} aria-busy="${recoveryPending}" ${recoveryPending ? "disabled" : ""} title="检查本轮提交；未提交时继续监测，仍需人工验收">${recoveryPending ? "检查中…" : "检查并回收"}</button>` : ""}
+          </div>
+          <div class="worker-actions-flow">
+            <button type="button" class="worker-btn" data-action="focus-window" ${dataId} ${member ? "" : "disabled"} title="切换到执行者窗口">
+              跳至窗口
+            </button>
+            <button type="button" class="worker-btn" data-action="verify-scope" ${dataId} title="立即核验 Git Diff 与 allowedPaths 边界">
+              核验 Scope
+            </button>
+            ${["running", "pending_review", "waiting_user"].includes(task.status) ? `<button type="button" class="worker-btn primary" data-action="open-review" ${dataId} title="${reviewBtnLabel}">
+              ${reviewBtnLabel}
+            </button>` : ""}
+          </div>
+        </footer>` : ""}
+      </div>
+    </div>
+  </header>
+</article>
       `;
       return { task, markup };
     });
@@ -722,7 +657,6 @@ export function createWorkerBoard({
         </div>`
       : "";
 
-    // Retain unchanged cards and the open editor across telemetry ticks.
     if (guardMarkup !== guardBarHtml) {
       boardEl.querySelector("#worker-guardbar")?.remove();
       if (guardBarHtml) boardEl.insertAdjacentHTML("afterbegin", guardBarHtml);
@@ -747,7 +681,6 @@ export function createWorkerBoard({
         template.innerHTML = markup;
         const el = template.content.firstElementChild;
         if (card) {
-          // Keep the details slot mounted so live counters cannot dismiss the executor picker.
           card.el.className = el.className;
           card.el.dataset.cardCollapsed = el.dataset.cardCollapsed;
           for (const child of [...card.el.children]) if (child !== details?.el) child.remove();
@@ -760,7 +693,9 @@ export function createWorkerBoard({
       }
       if (task.id === st.detailTaskId) {
         const bubbles = st.bubbleTaskId === task.id;
+        const batch = findRootBatch(st.subtreeBatches, task.id);
         const key = JSON.stringify([task.id, task.updatedAt, task.status, task.assignee, task.contract,
+          task.guiQueue, batch?.id, batch?.updatedAt, batch?.status, batch?.cursor,
           task.dependsOn?.map(id => tasks.find(t => t.id === id)?.title), task.activeRunId,
           task.runs?.at(-1)?.checkpoints, members.map(m => [m.id, m.name, m.tier, m.enabled, m.handshake?.ok]),
           bubbles, bubbles && st.bubbleLoading]);
@@ -782,12 +717,20 @@ export function createWorkerBoard({
 
   function bindEvents() {
     telemetryBarEl?.addEventListener("click", (ev) => {
+      if (ev.target.closest('[data-action="open-workspace-changes"]')) {
+        onOpenWorkspaceChanges?.();
+        return;
+      }
+      if (ev.target.closest('[data-action="open-code-stats"]')) {
+        onOpenCodeStats?.();
+        return;
+      }
       const btn = ev.target.closest('[data-action="refresh-telemetry"]');
       if (btn) onRefreshTelemetry?.();
     });
 
     boardEl?.addEventListener("click", (ev) => {
-      if (ev.target.closest(".task-details")) return;
+      if (ev.target.closest(".task-details") && ev.target.closest("button,a,input,textarea,select,label,summary,[role='button']")) return;
       const actionBtn = ev.target.closest("[data-action]");
       if (actionBtn) {
         ev.stopPropagation();
@@ -805,46 +748,20 @@ export function createWorkerBoard({
           peer.querySelector(".detail-toggle")?.focus({ preventScroll: true });
           return;
         }
-        if (action === "stop-task" && taskId) {
-          const key = `stop:${taskId}`;
-          const step = guard.armOrConfirm(key);
-          if (!step.confirmed) {
+        const all = action === "stop-all", withdraw = action === "withdraw-task";
+        if (all || (taskId && (withdraw || action === "stop-task"))) {
+          const key = all ? "stop:all" : (withdraw ? "withdraw:" : "stop:") + taskId;
+          if (!guard.armOrConfirm(key).confirmed) {
             scheduleArmReset(key);
             renderBoard();
-            onStatus?.("防误触保护：请在 3.5 秒内再次点击「确认停止？」以中止该任务执行。");
+            const label = all ? "停止全部" : withdraw ? "撤回" : "停止";
+            onStatus?.("请在 3.5 秒内再次点击「确认" + label + "？」。工作区文件会保留。");
             return;
           }
           clearArmTimer(key);
           renderBoard();
-          onStopTask?.(taskId);
-          return;
-        }
-        if (action === "withdraw-task" && taskId) {
-          const key = `withdraw:${taskId}`;
-          const step = guard.armOrConfirm(key);
-          if (!step.confirmed) {
-            scheduleArmReset(key);
-            renderBoard();
-            onStatus?.("防误触保护：请在 3.5 秒内再次点击「确认撤回？」将任务退回左栏（工作区文件均保留）。");
-            return;
-          }
-          clearArmTimer(key);
-          renderBoard();
-          onWithdrawTask?.(taskId);
-          return;
-        }
-        if (action === "stop-all") {
-          const key = "stop:all";
-          const step = guard.armOrConfirm(key);
-          if (!step.confirmed) {
-            scheduleArmReset(key);
-            renderBoard();
-            onStatus?.("防误触保护：请在 3.5 秒内再次点击「确认停止全部？」中止全部中栏运行中任务。");
-            return;
-          }
-          clearArmTimer(key);
-          renderBoard();
-          onStopAllTasks?.();
+          if (all) onStopAllTasks?.();
+          else (withdraw ? onWithdrawTask : onStopTask)?.(taskId);
           return;
         }
         if (action === "expand-card" && taskId) {
@@ -854,24 +771,14 @@ export function createWorkerBoard({
           }
           return;
         }
-        if (action === "focus-window" && taskId) {
-          autoCollapse.touch(taskId);
-          onFocusWindow?.(taskId);
-          return;
-        }
-        if (action === "verify-scope" && taskId) {
-          autoCollapse.touch(taskId);
-          onVerifyScope?.(taskId);
-          return;
-        }
-        if (action === "open-review" && taskId) {
-          autoCollapse.touch(taskId, { expand: true });
-          onOpenReview?.(taskId);
-          return;
-        }
-        if (action === "toggle-details" && taskId) {
-          autoCollapse.touch(taskId, { expand: true });
-          onToggleDetails?.(taskId);
+        const handlers = {
+          "recover-task": onRecoverTask, "focus-window": onFocusWindow,
+          "verify-scope": onVerifyScope, "open-review": onOpenReview,
+          "open-history": onOpenHistory || onOpenReview, "toggle-details": onToggleDetails,
+        };
+        if (taskId && Object.hasOwn(handlers, action)) {
+          autoCollapse.touch(taskId, { expand: action !== "focus-window" && action !== "verify-scope" });
+          handlers[action]?.(taskId);
           return;
         }
         if (action === "preview-file") {
@@ -939,6 +846,8 @@ export function createWorkerBoard({
     setDropHighlight,
     triggerCardExit,
     highlightReworkCard,
+    beginTaskRecovery: (taskId) => taskRecovery.begin(taskId),
+    finishTaskRecovery: (taskId, requestId, outcome) => taskRecovery.finish(taskId, requestId, outcome),
     expandCard: (taskId) => {
       if (autoCollapse.expand(taskId)) {
         onCardTransition?.();

@@ -113,7 +113,7 @@ function fixture(t) {
   git("add", ".");
   git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
   const events = [];
-  const o = createOrchestrator({ dataDir, dryRunLaunch: true, onEvent: (name, value) => events.push({ name, value }) });
+  const o = createOrchestrator({ dataDir, dryRunLaunch: true, commitPolling: { intervalMs: 50, stableMs: 100 }, onEvent: (name, value) => events.push({ name, value }) });
   t.after(() => o.dispose());
   o.tokenLedger.updateConfig({ enableLocalLogFusion: false, enableWorkspaceAiScan: false, taskTokenWarning: 500 });
   o.registerProject({ id: "p", name: "test", rootPath: root, defaultBranch: "main" });
@@ -201,6 +201,10 @@ test("P6.2 延迟记账触发在途 API 熔断，重派复用工作区不继承�
   assert.notEqual(task.supervision.attemptId, attempt);
   assert.equal(task.supervision.fuse, undefined);
   assert.equal(o.tokenLedger.getTaskCost("a").fuseUsage.tokens, 0);
+  await until(() => run.delivery?.ok);
+  assert.equal(task.status, "running");
+  assert.equal(o.interactionBroker.listPending().length, 0);
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qam", "finish retry"], { cwd: run.worktreePath });
   await until(() => task.status === "pending_review");
   assert.equal(o.interactionBroker.listPending().length, 1);
 });

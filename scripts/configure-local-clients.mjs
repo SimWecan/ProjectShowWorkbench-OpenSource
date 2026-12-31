@@ -12,13 +12,30 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createOrchestrator } from "../server/orchestrator/index.mjs";
+import { registerMcpClients } from "./register-mcp-clients.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.dirname(__dirname);
 const DATA_DIR = path.join(REPO_ROOT, "data");
-const BASE_URL = (process.env.PROJECTSHOW_URL || "http://127.0.0.1:7899").replace(/\/+$/, "");
 
-function detectLocalClients() {
+function resolveLiveBaseUrl(dataDir = DATA_DIR) {
+  const envUrl = String(process.env.PROJECTSHOW_URL || "").trim().replace(/\/+$/, "");
+  if (envUrl) return envUrl;
+  const runtimePath = path.join(dataDir, "runtime.json");
+  if (fs.existsSync(runtimePath)) {
+    try {
+      const rt = JSON.parse(fs.readFileSync(runtimePath, "utf8"));
+      const host = String(rt.host || "127.0.0.1").trim();
+      const port = Number(rt.activePort ?? rt.port);
+      if (["127.0.0.1", "localhost", "::1", "[::1]"].includes(host.toLowerCase()) && Number.isInteger(port) && port > 0) {
+        return `http://${host === "::1" ? "[::1]" : host}:${port}`;
+      }
+    } catch {}
+  }
+  return "http://127.0.0.1:7899";
+}
+
+export function detectLocalClients() {
   const candidates = [
     {
       name: "Antigravity",
@@ -88,21 +105,22 @@ function detectLocalClients() {
   return candidates.filter((c) => fs.existsSync(c.detectPath));
 }
 
-async function tryConfigureViaLiveServer(detected) {
-  const tokenPath = path.join(DATA_DIR, ".token");
+async function tryConfigureViaLiveServer(detected, { dataDir = DATA_DIR, repoRoot = REPO_ROOT } = {}) {
+  const baseUrl = resolveLiveBaseUrl(dataDir);
+  const tokenPath = path.join(dataDir, ".token");
   if (!fs.existsSync(tokenPath)) return null;
   const token = fs.readFileSync(tokenPath, "utf8").trim();
   if (!token) return null;
 
   try {
-    const h = await fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(1500) });
+    const h = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1500) });
     if (!h.ok) return null;
   } catch {
     return null;
   }
 
   const req = async (method, p, body) => {
-    const r = await fetch(`${BASE_URL}${p}`, {
+    const r = await fetch(`${baseUrl}${p}`, {
       method,
       headers: { "x-ps-token": token, "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -112,8 +130,8 @@ async function tryConfigureViaLiveServer(detected) {
 
   // 确保登记当前仓库 ProjectShow
   const existingProjs = (await req("GET", "/api/projects")).data.projects || [];
-  if (!existingProjs.some((p) => p.rootPath === fs.realpathSync(REPO_ROOT))) {
-    await req("POST", "/api/projects", { name: "ProjectShow", rootPath: REPO_ROOT });
+  if (!existingProjs.some((p) => p.rootPath === fs.realpathSync(repoRoot))) {
+    await req("POST", "/api/projects", { name: "ProjectShow", rootPath: repoRoot });
   }
 
   // 逐项写入或更新已探测到的客户端
@@ -128,15 +146,15 @@ async function tryConfigureViaLiveServer(detected) {
     const hs = await req("POST", `/api/members/${encodeURIComponent(id)}/handshake`, {});
     results.push({ name: c.name, tier: c.tier, handshake: hs.data.handshake });
   }
-  return { mode: "live_server", results };
+  return { mode: "live_server", baseUrl, results };
 }
 
-async function configureOffline(detected) {
-  const orch = createOrchestrator({ dataDir: DATA_DIR });
+async function configureOffline(detected, { dataDir = DATA_DIR, repoRoot = REPO_ROOT } = {}) {
+  const orch = createOrchestrator({ dataDir });
   try {
     const existingProjs = orch.listProjects();
-    if (!existingProjs.some((p) => p.rootPath === fs.realpathSync(REPO_ROOT))) {
-      orch.registerProject({ name: "ProjectShow", rootPath: REPO_ROOT });
+    if (!existingProjs.some((p) => p.rootPath === fs.realpathSync(repoRoot))) {
+      orch.registerProject({ name: "ProjectShow", rootPath: repoRoot });
     }
     const results = [];
     for (const c of detected) {
@@ -151,10 +169,33 @@ async function configureOffline(detected) {
   }
 }
 
-async function main() {
+export async function configureLocalClients({
+  repoRoot = REPO_ROOT,
+  dataDir = DATA_DIR,
+  skipMcpRegister = false,
+  mcpOptions = {},
+} = {}) {
   const detected = detectLocalClients();
-  const res = (await tryConfigureViaLiveServer(detected)) || (await configureOffline(detected));
-  console.log(JSON.stringify({ detectedCount: detected.length, ...res }, null, 2));
+  const res =
+    (await tryConfigureViaLiveServer(detected, { dataDir, repoRoot })) ||
+    (await configureOffline(detected, { dataDir, repoRoot }));
+  let mcpRegistration = null;
+  if (!skipMcpRegister && process.env.PROJECTSHOW_SKIP_MCP_REGISTER !== "1") {
+    try {
+      mcpRegistration = registerMcpClients({ repoRoot, dataDir, ...mcpOptions });
+    } catch (err) {
+      mcpRegistration = { ok: false, error: err?.message || String(err) };
+    }
+  }
+  return { detectedCount: detected.length, ...res, mcpRegistration };
 }
 
-main();
+async function main() {
+  const skipMcpRegister = process.argv.includes("--skip-mcp-register");
+  const out = await configureLocalClients({ skipMcpRegister });
+  console.log(JSON.stringify(out, null, 2));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

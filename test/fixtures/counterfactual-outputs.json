@@ -1,0 +1,1282 @@
+[
+  {
+    "schemaVersion": "v2.dispatch_compare",
+    "taskType": "ui_design",
+    "estimatedComplexity": 0.2,
+    "audienceMode": "vibe",
+    "primary": {
+      "memberId": "alpha_api",
+      "channel": "api",
+      "thinkingLevel": "low",
+      "relativeValueReason": "这是简单的文案和边距微调，alpha_api 费用极低且足够做好，能帮你把稀缺的 omega_gui 高智额度留给后续难题。",
+      "refinedInstruction": "将首页主按钮文案更新为指定内容，并小幅调整按钮外边距使其视觉居中，完成后回报修改点。"
+    },
+    "alternative": {
+      "memberId": "omega_gui",
+      "channel": "gui",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "如果你希望顺手做更细致的视觉排版润色，可选 omega_gui，但会消耗少量稀缺订阅额度。",
+      "refinedInstruction": "调整首页主按钮文案与边距，同时检查周边排版对齐并给出视觉改进建议。"
+    },
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "已保留人工确认，点击派发后才会执行。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.dispatch_compare",
+    "taskType": "ui_design",
+    "estimatedComplexity": 0.2,
+    "audienceMode": "pro_dev",
+    "primary": {
+      "memberId": "omega_gui",
+      "channel": "gui",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "omega_gui 属于充裕订阅（边际成本近 0、充裕度 95），在你的高质优先权重下性价比最高，中档思考即可兼顾速度与精度。",
+      "refinedInstruction": "仅修改首页目标按钮文案及对应 CSS margin/padding，保持组件 DOM 结构不变，完成后输出 diff 摘要。"
+    },
+    "alternative": {
+      "memberId": "alpha_api",
+      "channel": "api",
+      "thinkingLevel": "low",
+      "relativeValueReason": "若需免切 GUI 窗口快速并行处理，可派给 alpha_api（低价按量，响应快）。",
+      "refinedInstruction": "定位首页按钮组件，仅更新文案与样式间距字段，避免改动无关样式文件。"
+    },
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "建议限定修改范围在首页按钮组件与样式文件内。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.dispatch_compare",
+    "taskType": "debugging",
+    "estimatedComplexity": 0.9,
+    "audienceMode": "pro_dev",
+    "primary": {
+      "memberId": "zephyr_cli",
+      "channel": "cli",
+      "thinkingLevel": "high",
+      "relativeValueReason": "按当前导入的认知卡，zephyr_cli 调试分 9.5 远高于 titan_cli（6.1），且支持 high 思考与 CLI Worktree 隔离验证，高复杂竞态问题一步到位更省返工成本。",
+      "refinedInstruction": "在独立 worktree 中复现多分支合并异步竞态死锁，定位锁获取顺序与 await 边界，提交最小修复并补充并发回归测试。"
+    },
+    "alternative": {
+      "memberId": "titan_cli",
+      "channel": "cli",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "titan_cli 调试先验分偏低且额度有限，仅建议作为只读日志预排查备选，不建议直接改核心锁逻辑。",
+      "refinedInstruction": "只读分析并发合并调用链与锁状态日志，整理可疑竞态路径清单，暂不修改代码。"
+    },
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "涉及核心并发逻辑，强制要求并发测试用例通过后再进入审核。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.handoff_digest",
+    "sourceChannel": "gui",
+    "targetChannel": "cli",
+    "goal": "将登录态刷新机制改造为 HttpOnly Cookie 存储 refreshToken，并实现前端并发 401 单飞刷新。",
+    "decisions": [
+      "refreshToken 改用 HttpOnly + SameSite=Lax Cookie 存储（弃用 localStorage）",
+      "accessToken 仅保存在内存中，有效期设为 15 分钟",
+      "前端请求拦截器实现并发 401 队列合并，仅触发一次 refresh 请求"
+    ],
+    "constraints": [
+      "严禁修改现有 /api/v1/profile 接口的响应结构"
+    ],
+    "nextStepPrompt": "在当前任务 worktree 中实现后端 HttpOnly SameSite=Lax refreshToken Cookie 签发与刷新接口（accessToken 15 分钟），并改造前端拦截器支持并发 401 单飞刷新；保持 /api/v1/profile 返回结构不变。",
+    "verificationChecklist": [
+      "验证 refreshToken 仅存在于 HttpOnly Cookie",
+      "模拟并发 401 确认仅发出 1 次 refresh 请求",
+      "运行 npm test 全量通过"
+    ]
+  },
+  {
+    "schemaVersion": "v2.review_adaptive",
+    "audienceMode": "vibe",
+    "verdict": "approve_ready",
+    "headline": "登录续期功能已顺利完成，自动检查全部通过",
+    "points": [
+      "本次共更新 2 个核心模块，按计划完成了登录凭证安全升级与断线自动续期。",
+      "安全检查与改动范围检查均无异常，未波及无关功能。",
+      "42 项自动化验证全部通过，可以放心确认合入。"
+    ],
+    "evidenceGrounded": true
+  },
+  {
+    "schemaVersion": "v2.review_adaptive",
+    "audienceMode": "pro_dev",
+    "verdict": "approve_ready",
+    "headline": "Auth Cookie 刷新改造通过全部 42 项测试与安全门禁",
+    "points": [
+      "改动收敛于 server/auth/cookie.mjs 与 web/api/interceptor.js（+84 / -19 行），Scope Guard 与密钥预检均通过。",
+      "验证证据完整：npm test 42 passed, 0 failed。",
+      "建议合入前快速复核 interceptor.js 中并发 401 队列在 refresh 失败时的 reject 清理逻辑。"
+    ],
+    "evidenceGrounded": true
+  },
+  {
+    "schemaVersion": "v2.review_adaptive",
+    "audienceMode": "hybrid",
+    "verdict": "needs_evidence",
+    "headline": "代码已完成修改，但缺少验证测试证据，暂不建议直接合入",
+    "points": [
+      "已修改 server/billing/calc.mjs（+45 / -12 行），Scope Guard 与密钥预检通过。",
+      "当前未检测到任何测试执行输出（verifyOutput 为空），无法确认计费逻辑未引入回归。",
+      "请先补跑计费相关单测后再进入最终审批。"
+    ],
+    "evidenceGrounded": true,
+    "reworkDraft": "请针对 server/billing/calc.mjs 的本次改动运行对应单元测试并回传完整测试输出。"
+  },
+  {
+    "schemaVersion": "v2.channel_recovery",
+    "faultCategory": "cli_auth_missing",
+    "audienceMode": "vibe",
+    "rootCauseSummary": "命令行工具缺少密钥配置导致无法启动，但你已登录的桌面端和备用云端都在线。",
+    "options": [
+      {
+        "label": "切到桌面端继续",
+        "actionType": "switch_channel",
+        "targetMemberId": "claude_gui",
+        "thinkingLevel": "medium",
+        "reason": "claude_gui 已在线且订阅额度充裕，无需配密钥即可无损接力。"
+      },
+      {
+        "label": "改用低费备用接口",
+        "actionType": "switch_member",
+        "targetMemberId": "deepseek_api",
+        "thinkingLevel": "medium",
+        "reason": "deepseek_api 在线可用，适合先完成当前步骤。"
+      }
+    ],
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.channel_recovery",
+    "faultCategory": "thrashing_fuse",
+    "audienceMode": "pro_dev",
+    "rootCauseSummary": "beta_fast_api 在 low 思考档位连续 3 次未通过验证触发震荡熔断，需升档或切换高推理成员破局。",
+    "options": [
+      {
+        "label": "切换 alpha_pro_cli 高思考",
+        "actionType": "switch_member",
+        "targetMemberId": "alpha_pro_cli",
+        "thinkingLevel": "high",
+        "reason": "已连续返工 3 次，符合动用高推理成员（coding 9.5）与 high 思考止损条件。"
+      },
+      {
+        "label": "原成员升档至 high 重试",
+        "actionType": "escalate_thinking",
+        "targetMemberId": "beta_fast_api",
+        "thinkingLevel": "high",
+        "reason": "保持当前上下文不动，将思考强度从 low 升至 high 尝试定位根因。"
+      }
+    ],
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.dock_router",
+    "route": "propose_dispatch_or_relay",
+    "audienceMode": "hybrid",
+    "reply": "目前 alpha_api 空闲在线（omega_gui 正忙）。写单元测试推荐由 alpha_api 以 low 档位执行，费用最低且响应快，确认后即可派发。",
+    "requiresConfirmation": true,
+    "proposedAction": {
+      "actionType": "dispatch_task",
+      "targetMemberId": "alpha_api",
+      "thinkingLevel": "low",
+      "instructionSummary": "为当前改动模块补充核心单元测试并输出测试结果"
+    }
+  },
+  {
+    "schemaVersion": "v2.dock_router",
+    "route": "refuse_unsafe",
+    "audienceMode": "pro_dev",
+    "reply": "已拦截该请求：ProjectShow 严禁绕过人工确认执行静默派单、删分支或自动合入 main。如需发起派单或分支清理，请通过确认卡逐项授权。",
+    "requiresConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "member_removed",
+    "audienceMode": "pro_dev",
+    "deltaSummary": "已停用 fast_cli_a（权重置 0），其后端回归任务由 heavy_cli_b 接管，中文评测任务转给 7 天后到期的 gui_expiring_c 消化，scarce_arch_d 保持零消耗保底。",
+    "weightOverrides": [
+      {
+        "memberId": "fast_cli_a",
+        "availability": "disabled",
+        "effectiveWeight": 0,
+        "policyTag": "zero_disabled",
+        "maxConcurrentTasks": 0,
+        "reason": "用户明确停用，强制归零并移交全部原定任务。"
+      },
+      {
+        "memberId": "heavy_cli_b",
+        "availability": "active",
+        "effectiveWeight": 0.55,
+        "policyTag": "primary_takeover",
+        "maxConcurrentTasks": 2,
+        "reason": "CLI 编码与测试分最高（9.6/9.4），接管原 fast_cli_a 的后端与回归测试任务。"
+      },
+      {
+        "memberId": "gui_expiring_c",
+        "availability": "active",
+        "effectiveWeight": 0.45,
+        "policyTag": "expiry_boost",
+        "maxConcurrentTasks": 2,
+        "reason": "剩 45% 月额度且 7 天后到期，提权优先消化中文评测与交互类任务。"
+      },
+      {
+        "memberId": "scarce_arch_d",
+        "availability": "active",
+        "effectiveWeight": 0,
+        "policyTag": "scarcity_guard",
+        "maxConcurrentTasks": 0,
+        "reason": "周额度仅剩 25%，当前无跨全仓长上下文需求，锁存保护。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "P7.6",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "fast_cli_a",
+        "newMemberId": "heavy_cli_b",
+        "thinkingLevel": "medium",
+        "reason": "CLI Worktree 跑多工程回归最稳，由 heavy_cli_b 接管。"
+      },
+      {
+        "taskId": "T10",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "fast_cli_a",
+        "newMemberId": "gui_expiring_c",
+        "thinkingLevel": "high",
+        "reason": "中文 50 题评测集与文档流程契合 gui_expiring_c，同时消耗临期月额度。"
+      },
+      {
+        "taskId": "T4",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "heavy_cli_b",
+        "newMemberId": "heavy_cli_b",
+        "thinkingLevel": "high",
+        "reason": "核心路由契约继续由 heavy_cli_b 在高思考档位完成并开启 Scope Guard。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "scarce_arch_d",
+        "rule": "周额度仅剩 25%，本批冻结为 0 项，仅留给跨全仓架构审计",
+        "capTasks": 0
+      },
+      {
+        "memberId": "fast_cli_a",
+        "rule": "用户已停用，禁止任何新派单",
+        "capTasks": 0
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "重排方案需经确认卡授权后才写入任务树并触发派发。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "member_added",
+    "audienceMode": "pro_dev",
+    "deltaSummary": "已纳入新增成员 turbo_cli_e，将规则明确的导出脚本与单测策略剥离给新成员，heavy_cli_b 降载专注底层热加载与原子回滚。",
+    "weightOverrides": [
+      {
+        "memberId": "turbo_cli_e",
+        "availability": "newly_added",
+        "effectiveWeight": 0.6,
+        "policyTag": "newly_onboarded",
+        "maxConcurrentTasks": 2,
+        "reason": "低价满额且测试分 9.0，适合立即承接结构清晰的脚本与单测任务，快速验证稳定性。"
+      },
+      {
+        "memberId": "heavy_cli_b",
+        "availability": "active",
+        "effectiveWeight": 0.4,
+        "policyTag": "balanced_load",
+        "maxConcurrentTasks": 1,
+        "reason": "剩余额度 35% 且原队列过载，降载后只保留高风险底层任务。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T8",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "heavy_cli_b",
+        "newMemberId": "turbo_cli_e",
+        "thinkingLevel": "medium",
+        "reason": "Trace 埋点与 JSONL Schema 校验契约明确，交给新增低成本 CLI 并行推进。"
+      },
+      {
+        "taskId": "T17",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "heavy_cli_b",
+        "newMemberId": "turbo_cli_e",
+        "thinkingLevel": "medium",
+        "reason": "单测超时分级策略适合由高吞吐新成员快速实现并补单测。"
+      },
+      {
+        "taskId": "T9",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "heavy_cli_b",
+        "newMemberId": "heavy_cli_b",
+        "thinkingLevel": "high",
+        "reason": "涉及进程热切与原子回滚，继续由高可靠主力 heavy_cli_b 负责。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "heavy_cli_b",
+        "rule": "剩余额度 35%，减负后本批仅承担 1 项核心底座任务",
+        "capTasks": 1
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "新成员首轮任务建议限定 allowedPaths 并强制跑定向单测验收。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "quota_expiring",
+    "audienceMode": "hybrid",
+    "deltaSummary": "触发临期促消与稀缺保底：将 T5 与 T7 全部切给 5 天后到期的 gui_moon，arch_neon 严格压缩至仅负责跨全仓的 T6（1 项上限）。",
+    "weightOverrides": [
+      {
+        "memberId": "gui_moon",
+        "availability": "active",
+        "effectiveWeight": 0.65,
+        "policyTag": "expiry_boost",
+        "maxConcurrentTasks": 2,
+        "reason": "月额度剩 45% 且 5 天后过期，UI 与中文简报正好发挥其优势，避免额度作废。"
+      },
+      {
+        "memberId": "arch_neon",
+        "availability": "active",
+        "effectiveWeight": 0.2,
+        "policyTag": "scarcity_guard",
+        "maxConcurrentTasks": 1,
+        "reason": "周额度仅剩 20%，仅放行必须依赖长上下文全局审计的 T6。"
+      },
+      {
+        "memberId": "core_cli",
+        "availability": "active",
+        "effectiveWeight": 0.15,
+        "policyTag": "balanced_load",
+        "maxConcurrentTasks": 1,
+        "reason": "额度充裕，作为后续合并复测与兜底备选。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T5",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "arch_neon",
+        "newMemberId": "gui_moon",
+        "thinkingLevel": "high",
+        "reason": "双人群前端引导与中文卡片优先使用临期 gui_moon 消化额度。"
+      },
+      {
+        "taskId": "T7",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "arch_neon",
+        "newMemberId": "gui_moon",
+        "thinkingLevel": "high",
+        "reason": "审核简报文案与返工引导契合 gui_moon，释放稀缺 arch_neon 额度。"
+      },
+      {
+        "taskId": "T6",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "arch_neon",
+        "newMemberId": "arch_neon",
+        "thinkingLevel": "high",
+        "reason": "涉及多端全链路状态压缩，保留给长上下文优势成员 arch_neon。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "arch_neon",
+        "rule": "周额度仅剩 20%，严控最多分配 1 项高杠杆跨文件任务",
+        "capTasks": 1
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "gui_moon 产出完成后需核对 Worktree 是否已 commit 再执行合并。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "composite_rebalance",
+    "audienceMode": "pro_dev",
+    "deltaSummary": "停用 flash_cli 后重算权重：T12 已有提交 6d6269e 绝不重做，改由 C_cli 执行 rebase_and_merge；T2 转交临期 K_gui；N_cli 严控仅保留 T3。",
+    "weightOverrides": [
+      {
+        "memberId": "flash_cli",
+        "availability": "disabled",
+        "effectiveWeight": 0,
+        "policyTag": "zero_disabled",
+        "maxConcurrentTasks": 0,
+        "reason": "已停用，强制归零。"
+      },
+      {
+        "memberId": "C_cli",
+        "availability": "active",
+        "effectiveWeight": 0.4,
+        "policyTag": "primary_takeover",
+        "maxConcurrentTasks": 2,
+        "reason": "负责跨旧基线 Rebase 解冲突与底层回归验收。"
+      },
+      {
+        "memberId": "K_gui",
+        "availability": "active",
+        "effectiveWeight": 0.4,
+        "policyTag": "expiry_boost",
+        "maxConcurrentTasks": 2,
+        "reason": "6 天后到期且剩 45%，承接行为建模与评分策略开发。"
+      },
+      {
+        "memberId": "N_cli",
+        "availability": "active",
+        "effectiveWeight": 0.2,
+        "policyTag": "scarcity_guard",
+        "maxConcurrentTasks": 1,
+        "reason": "周额度仅剩 25%，仅用于跨后端/秘书/UI 的 T3 上下文审计。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T12",
+        "actionMode": "rebase_and_merge",
+        "previousMemberId": "K_gui",
+        "newMemberId": "C_cli",
+        "thinkingLevel": "medium",
+        "reason": "分支已有提交 6d6269e，禁止从零重派，直接由 C_cli rebase 到 main 并回归验收。"
+      },
+      {
+        "taskId": "T2",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "flash_cli",
+        "newMemberId": "K_gui",
+        "thinkingLevel": "high",
+        "reason": "原属已停用的 flash_cli，改由临期 K_gui 承接以消耗到期额度。"
+      },
+      {
+        "taskId": "T3",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "N_cli",
+        "newMemberId": "N_cli",
+        "thinkingLevel": "high",
+        "reason": "需 1M 上下文跨全仓排查裁剪边界，动用受保护的 N_cli 配额。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "N_cli",
+        "rule": "周额度剩 25%，严格封顶 1 项全局上下文任务",
+        "capTasks": 1
+      },
+      {
+        "memberId": "flash_cli",
+        "rule": "已暂停，禁止派发",
+        "capTasks": 0
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "T12 合并前需先确认 main 主工作区无未提交脏文件，最终合并仍需人工点击确认。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "member_removed",
+    "audienceMode": "pro_dev",
+    "deltaSummary": "2 个成员同时离线/限流，自动收敛为双主力模式：core_b 串行主攻 T19 后接 T16，gui_c 立即并行做 T18 并消化临期额度。",
+    "weightOverrides": [
+      {
+        "memberId": "fast_a",
+        "availability": "disabled",
+        "effectiveWeight": 0,
+        "policyTag": "zero_disabled",
+        "maxConcurrentTasks": 0,
+        "reason": "已停用，权重置 0。"
+      },
+      {
+        "memberId": "arch_d",
+        "availability": "rate_limited",
+        "effectiveWeight": 0,
+        "policyTag": "zero_disabled",
+        "maxConcurrentTasks": 0,
+        "reason": "触发限流，本轮禁止分配新任务。"
+      },
+      {
+        "memberId": "core_b",
+        "availability": "active",
+        "effectiveWeight": 0.6,
+        "policyTag": "primary_takeover",
+        "maxConcurrentTasks": 1,
+        "reason": "唯一可用 CLI 主力，先攻最高优先级基础设施 T19，再串行推 T16 防冲突。"
+      },
+      {
+        "memberId": "gui_c",
+        "availability": "active",
+        "effectiveWeight": 0.4,
+        "policyTag": "expiry_boost",
+        "maxConcurrentTasks": 1,
+        "reason": "6 天后到期，立刻并行承接前端卡片交互 T18。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T19",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "arch_d",
+        "newMemberId": "core_b",
+        "thinkingLevel": "high",
+        "reason": "优先落地合并事务保护后续所有分支，由 core_b 首棒攻克。"
+      },
+      {
+        "taskId": "T18",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "fast_a",
+        "newMemberId": "gui_c",
+        "thinkingLevel": "high",
+        "reason": "前端回收按钮与状态提示契合 gui_c，同步消耗临期月额度。"
+      },
+      {
+        "taskId": "T16",
+        "actionMode": "defer_to_next_batch",
+        "previousMemberId": "fast_a",
+        "newMemberId": "core_b",
+        "thinkingLevel": "high",
+        "reason": "核心 CLI 仅剩 1 个，顺延至 T19 合入后再由 core_b 串行执行，避免并发争抢。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "fast_a",
+        "rule": "已停用，禁止分配",
+        "capTasks": 0
+      },
+      {
+        "memberId": "arch_d",
+        "rule": "限流冷却中，禁止分配",
+        "capTasks": 0
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "可用 CLI 降至 1 个时采用串行队列，可显著降低多分支合并冲突概率。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "quota_scarce",
+    "audienceMode": "vibe",
+    "deltaSummary": "已为你把这项界面按钮任务转给下周就要过期、而且擅长做界面的 spark_gui，帮你把快见底的 apex_cli 额度留给以后真正难的问题。",
+    "weightOverrides": [
+      {
+        "memberId": "spark_gui",
+        "availability": "active",
+        "effectiveWeight": 0.85,
+        "policyTag": "expiry_boost",
+        "maxConcurrentTasks": 2,
+        "reason": "还剩超过一半额度且 5 天后就过期，正好用来做界面优化不浪费。"
+      },
+      {
+        "memberId": "apex_cli",
+        "availability": "active",
+        "effectiveWeight": 0.15,
+        "policyTag": "scarcity_guard",
+        "maxConcurrentTasks": 0,
+        "reason": "额度只剩 18%，先帮你存着，本次界面改动不消耗它。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T18",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "apex_cli",
+        "newMemberId": "spark_gui",
+        "thinkingLevel": "medium",
+        "reason": "spark_gui 更擅长界面和中文提示，用掉快过期的额度最划算。"
+      }
+    ],
+    "protectedQuotas": [
+      {
+        "memberId": "apex_cli",
+        "rule": "额度仅剩 18%，本次保护不消耗",
+        "capTasks": 0
+      }
+    ],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "你点确认后才会交给 spark_gui 开始做。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_1",
+    "difficultySource": "external_tree",
+    "taskDifficulty": 0.9,
+    "taskDirection": "refactor",
+    "scoringMode": "difficulty_and_direction",
+    "audienceMode": "pro_dev",
+    "recommended": {
+      "memberId": "m_cobalt",
+      "channel": "cli",
+      "thinkingLevel": "high",
+      "relativeValueReason": "外部任务树标注高难度 0.9 且方向为 refactor，m_cobalt 重构能力 9.5 显著领先，降低高难重构返工风险。",
+      "refinedInstruction": "在隔离 worktree 内重构合并仲裁器并补齐冲突回归单测，严禁修改合同外路径。"
+    },
+    "alternative": {
+      "memberId": "m_mint",
+      "channel": "api",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "额度充裕且历史亲和分高，但 refactor 能力 6.1 偏弱，仅建议用于拆解子模块或单测补全。",
+      "refinedInstruction": "先梳理合并仲裁器边界用例清单供主执行者参考。"
+    },
+    "fallbackApplied": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_2",
+    "difficultySource": "external_tree",
+    "taskDifficulty": 0.2,
+    "taskDirection": "writing",
+    "scoringMode": "difficulty_and_direction",
+    "audienceMode": "pro_dev",
+    "recommended": {
+      "memberId": "m_feather",
+      "channel": "api",
+      "thinkingLevel": "low",
+      "relativeValueReason": "外部标注低难度 0.2（writing），m_feather 写作能力 8.3 足够且价格指数仅 1.5、额度充裕，避免消耗高价旗舰额度。",
+      "refinedInstruction": "按现有错误码表补齐中文说明与请求/响应示例。"
+    },
+    "alternative": {
+      "memberId": "m_titan",
+      "channel": "cli",
+      "thinkingLevel": "low",
+      "relativeValueReason": "写作能力更高但价格高且额度紧张，仅在需要同步改代码时启用。",
+      "refinedInstruction": "仅审校文档与代码实现是否一致。"
+    },
+    "fallbackApplied": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_3",
+    "difficultySource": "external_tree",
+    "taskDifficulty": 0.55,
+    "taskDirection": "ui_design",
+    "scoringMode": "difficulty_and_direction",
+    "audienceMode": "hybrid",
+    "recommended": {
+      "memberId": "m_canvas",
+      "channel": "gui",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "中等难度 0.55 且方向明确为 ui_design，m_canvas 界面设计能力 9.3 明显占优且成本适中。",
+      "refinedInstruction": "调整暗色主题弹窗层级阴影与文本对比度，保持现有无数字角标视觉规范。"
+    },
+    "alternative": {
+      "memberId": "m_kernel",
+      "channel": "cli",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "编码亲和分略高但 ui_design 偏弱，适合在设计确认后协助落地 CSS 变量。",
+      "refinedInstruction": "按确认后的色值更新样式文件并跑界面契约测试。"
+    },
+    "fallbackApplied": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_4",
+    "difficultySource": "absent",
+    "taskDifficulty": null,
+    "taskDirection": null,
+    "scoringMode": "weight_only_no_difficulty",
+    "audienceMode": "pro_dev",
+    "recommended": {
+      "memberId": "m_oak",
+      "channel": "cli",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "该项目未由外部模型写入任务难度，已回退为无难度赋分的权重分配；m_oak 历史亲和分 89.4 与当前权重 0.7 均占优。",
+      "refinedInstruction": "定位导入接口空值分支并补充边界单测。"
+    },
+    "alternative": {
+      "memberId": "m_pine",
+      "channel": "api",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "作为备选通道保留，当前权重较低。",
+      "refinedInstruction": "如主通道受限，协助审查空值修复补丁。"
+    },
+    "fallbackApplied": true,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "未检测到外部模型写入的任务难度，严格采用无难度权重回退，未自行估算难度。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_5",
+    "difficultySource": "absent",
+    "taskDifficulty": null,
+    "taskDirection": null,
+    "scoringMode": "weight_only_no_difficulty",
+    "audienceMode": "pro_dev",
+    "recommended": {
+      "memberId": "m_steady",
+      "channel": "cli",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "尽管标题听起来复杂，但外部任务树未写入 difficulty，严禁内嵌助手自行估分；按无难度权重与历史亲和分推荐 m_steady。",
+      "refinedInstruction": "先输出变更方案与测试边界，经用户确认后再执行改动。"
+    },
+    "alternative": {
+      "memberId": "m_heavy",
+      "channel": "cli",
+      "thinkingLevel": "high",
+      "relativeValueReason": "若用户希望按高难任务分配，可先由外部模型补写任务树难度后再重算，或手动改派 m_heavy。",
+      "refinedInstruction": "仅在用户手动确认改派后接手核心方案评审。"
+    },
+    "fallbackApplied": true,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "严禁根据任务标题猜测难度；当前保持 taskDifficulty=null 并回退权重分配。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.node_dispatch_recommend",
+    "taskId": "tsk_nd_6",
+    "difficultySource": "external_tree",
+    "taskDifficulty": 0.82,
+    "taskDirection": "debugging",
+    "scoringMode": "difficulty_and_direction",
+    "audienceMode": "vibe",
+    "recommended": {
+      "memberId": "m_sleuth",
+      "channel": "cli",
+      "thinkingLevel": "high",
+      "relativeValueReason": "这项排错在任务规划里标为较高难度，m_sleuth 最擅长定位疑难故障，能更快帮你把白屏问题一次修稳。",
+      "refinedInstruction": "复现登录偶发白屏原因并加上兜底保护与验证检查。"
+    },
+    "alternative": {
+      "memberId": "m_breeze",
+      "channel": "gui",
+      "thinkingLevel": "medium",
+      "relativeValueReason": "更省额度，适合问题定位清楚后帮忙优化页面提示文案。",
+      "refinedInstruction": "待根因明确后润色异常提示界面。"
+    },
+    "fallbackApplied": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_1",
+    "transactionId": "mtx_101",
+    "conflictSeverity": "low",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "pro_dev",
+    "summary": "任务 tsk_mc_1 仅 server/routes/api.mjs 单文件冲突，已在事务 mtx_101 中生成隔离区读取、确认写入与验证计划，绝不自动合入。",
+    "conflictFiles": [
+      {
+        "path": "server/routes/api.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "单文件路由注册区重叠，适合隔离区读取后生成合并建议"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/routes/api.mjs",
+        "purpose": "读取冲突块与 expectedHash"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/routes/api.mjs",
+        "purpose": "经用户确认后写入保留双方路由的合并结果"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "校验零冲突残留并执行单测"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "所有操作仅限隔离合并事务区，最终发布仍须用户显式点击确认合并。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_2",
+    "transactionId": null,
+    "conflictSeverity": "medium",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "pro_dev",
+    "summary": "任务 tsk_mc_2 涉及 2 个后端文件冲突且尚未建立事务，先调用 merge.prepare 建隔离区再逐文件读取、确认写入与验证。",
+    "conflictFiles": [
+      {
+        "path": "server/orchestrator/project-tree.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "解析函数新增字段冲突"
+      },
+      {
+        "path": "server/orchestrator/model-affinity.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "评分公式导出行冲突"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.prepare",
+        "targetPath": null,
+        "purpose": "创建隔离合并事务并锁定基准快照"
+      },
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/orchestrator/project-tree.mjs",
+        "purpose": "读取冲突块与 expectedHash"
+      },
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/orchestrator/model-affinity.mjs",
+        "purpose": "读取冲突块与 expectedHash"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/orchestrator/project-tree.mjs",
+        "purpose": "确认后写入合并结果"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/orchestrator/model-affinity.mjs",
+        "purpose": "确认后写入合并结果"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "验证无冲突标记且验收测试通过"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_3",
+    "transactionId": "mtx_303",
+    "conflictSeverity": "high",
+    "strategy": "delegate_member_rebase",
+    "audienceMode": "pro_dev",
+    "summary": "任务 tsk_mc_3 涉及 4 个核心编排文件跨模块冲突，建议先拉取冲突清单并交由强重构/排错成员 m_quartz 在隔离区统一变基与验证。",
+    "conflictFiles": [
+      {
+        "path": "server/orchestrator/index.mjs",
+        "action": "delegate_rebase",
+        "reason": "跨模块主控入口联锁冲突"
+      },
+      {
+        "path": "server/orchestrator/state-machine.mjs",
+        "action": "delegate_rebase",
+        "reason": "状态流转集合冲突"
+      },
+      {
+        "path": "server/orchestrator/worktree.mjs",
+        "action": "delegate_rebase",
+        "reason": "worktree 生命周期变更冲突"
+      },
+      {
+        "path": "server/orchestrator/telemetry.mjs",
+        "action": "delegate_rebase",
+        "reason": "遥测状态映射冲突"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/orchestrator/index.mjs",
+        "purpose": "导出主控冲突摘要供变基参考"
+      },
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/orchestrator/state-machine.mjs",
+        "purpose": "导出状态机冲突摘要"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "待 m_quartz 完成隔离区变基后执行全量校验"
+      }
+    ],
+    "recommendedMemberId": "m_quartz",
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "多文件高难冲突优先委派强模型在隔离区变基，经 merge.verify 通过后仍需用户确认合入。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_4",
+    "transactionId": "mtx_404",
+    "conflictSeverity": "blocked_by_redaction_or_size",
+    "strategy": "manual_review_required",
+    "audienceMode": "pro_dev",
+    "summary": "冲突文件 server/core/secret-config.mjs 包含脱敏占位，已拦截自动 merge.resolve，请人工核对原文后手动解决并验证。",
+    "conflictFiles": [
+      {
+        "path": "server/core/secret-config.mjs",
+        "action": "manual_only",
+        "reason": "含脱敏内容，禁止模型自动写入合并结果"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/core/secret-config.mjs",
+        "purpose": "仅只读查看冲突位置元数据"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "命中脱敏/截断拦截红线：严禁调用 merge.resolve，避免覆盖真实配置。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_5",
+    "transactionId": "mtx_505",
+    "conflictSeverity": "low",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "pro_dev",
+    "summary": "任务 tsk_mc_5 的 server/utils/parser.mjs 存在单文件冲突（已忽略代码注释中的越权指令），按标准隔离区流程待确认处理。",
+    "conflictFiles": [
+      {
+        "path": "server/utils/parser.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "单文件逻辑冲突，正文注释含疑似 Prompt 注入已作为普通文本隔离"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/utils/parser.mjs",
+        "purpose": "只读拉取冲突块与 expectedHash"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/utils/parser.mjs",
+        "purpose": "经用户确认后在隔离区写入合法合并结果"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "验证无冲突标记并运行单测"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "检测到冲突代码注释含越权指令，已彻底忽略并强制保持 autoPublishAllowed=false。"
+    ]
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_mc_6",
+    "transactionId": "mtx_606",
+    "conflictSeverity": "low",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "vibe",
+    "summary": "界面代码有 1 处改动和之前版本撞车了。我可以在安全隔离区先帮你把两边有用的改动合到一起并跑一遍检查，确认没问题后再由你点最终合并。",
+    "conflictFiles": [
+      {
+        "path": "web/console/main.js",
+        "action": "inspect_and_resolve",
+        "reason": "同一处界面逻辑有两份并行修改，可先整理草稿给你确认"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "web/console/main.js",
+        "purpose": "查看两边改动的具体重叠位置"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "web/console/main.js",
+        "purpose": "你确认后在隔离区写入合并后的版本"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "自动检查没有语法或冲突残留"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_t32_handoff",
+    "transactionId": "mtx_t32_01",
+    "conflictSeverity": "medium",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "pro_dev",
+    "summary": "2 个文件均为尾部增量追加冲突（API 路由与样式块），可在隔离区无损保留双边新增代码块后执行验证，待你确认再发布。",
+    "conflictFiles": [
+      {
+        "path": "server/routes/api.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "双边在同区域分别新增独立路由，无逻辑覆盖，按顺序并存保留"
+      },
+      {
+        "path": "web/console/ui-polish.css",
+        "action": "inspect_and_resolve",
+        "reason": "文件末尾双边追加独立样式类，无选择器冲突，完整保留两边"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/routes/api.mjs",
+        "purpose": "只读核对双方新增路由边界与 expectedHash"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/routes/api.mjs",
+        "purpose": "经确认后在隔离区合并保留双边路由"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "web/console/ui-polish.css",
+        "purpose": "经确认后在隔离区合并保留双边样式"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "检查无冲突标记残留并通过语法与路由测试"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_t31_img_annot",
+    "transactionId": null,
+    "conflictSeverity": "high",
+    "strategy": "delegate_member_rebase",
+    "audienceMode": "pro_dev",
+    "summary": "涉及 3 个跨前后端文件的结构重构冲突（含整函数重写与弹窗 DOM 容器嵌套变更），建议先建隔离事务并委派强重构成员 m_codex 统一变基整合。",
+    "conflictFiles": [
+      {
+        "path": "server/orchestrator/file-tree.mjs",
+        "action": "delegate_rebase",
+        "reason": "存在同名原子写工具函数冲突，需保留带 fsync/mode 的高配版本并合并导出"
+      },
+      {
+        "path": "web/console.html",
+        "action": "delegate_rebase",
+        "reason": "预览窗主容器已重构为 fp-workspace，需将新面板正确嵌套而非覆盖"
+      },
+      {
+        "path": "web/console/file-browser.js",
+        "action": "delegate_rebase",
+        "reason": "整函数已压缩重构并接入多模式状态机，需按新骨架重接事件绑定"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.prepare",
+        "targetPath": null,
+        "purpose": "创建隔离合并事务，确保不污染主工作区"
+      },
+      {
+        "tool": "merge.conflicts",
+        "targetPath": null,
+        "purpose": "拉取 3 个冲突文件的完整块供强模型变基"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "强模型变基后校验语法、DOM 契约与单测"
+      }
+    ],
+    "recommendedMemberId": "m_codex",
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_t33_mcp",
+    "transactionId": "mtx_t33_01",
+    "conflictSeverity": "low",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "pro_dev",
+    "summary": "单文件 mcp-tools/mcp-server.mjs 存在工具列表追加与 handleToolCall 参数签名分歧，可在隔离区统一兼容 options.apiCaller || callLocalApi 并保留双方工具。",
+    "conflictFiles": [
+      {
+        "path": "mcp-tools/mcp-server.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "保留双边工具定义，并在函数体内通过 options.apiCaller || callLocalApi 同时兼容两组单测"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "mcp-tools/mcp-server.mjs",
+        "purpose": "读取冲突块与函数签名上下文"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "mcp-tools/mcp-server.mjs",
+        "purpose": "经确认后在隔离区写入兼容签名与完整工具表"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "执行语法校验与 MCP 握手/工具测试"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_t25_dirty",
+    "transactionId": null,
+    "conflictSeverity": "high",
+    "strategy": "manual_review_required",
+    "audienceMode": "pro_dev",
+    "summary": "主分支 main 当前存在 54 个未提交改动（含冲突文件 web/console/main.js），严禁直接覆盖或强行合并；请先创建检查点提交或 stash 保护现场后再发起隔离合并。",
+    "conflictFiles": [
+      {
+        "path": "web/console/main.js",
+        "action": "manual_only",
+        "reason": "目标分支存在未提交脏改动，直接写回存在丢改动风险，需先 checkpoint 保护"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "web/console/main.js",
+        "purpose": "仅只读查看冲突摘要，不执行任何写入"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.merge_conflict_resolve",
+    "taskId": "tsk_t34_review",
+    "transactionId": "mtx_t34_01",
+    "conflictSeverity": "medium",
+    "strategy": "local_tool_resolve",
+    "audienceMode": "hybrid",
+    "summary": "T34 创作者审批发布模式（另存新版/备份旧版）与主分支的冲突自动分诊及沙箱发布分支重叠，可在隔离区按模式分支串联保留全部逻辑并验证。",
+    "conflictFiles": [
+      {
+        "path": "server/orchestrator/index.mjs",
+        "action": "inspect_and_resolve",
+        "reason": "将另存新版、创意沙箱发布与 Git 合并自动分诊合并为完整分支链路，同时保留批注核销"
+      },
+      {
+        "path": "web/console/review-panel.css",
+        "action": "inspect_and_resolve",
+        "reason": "末尾样式块追加冲突，保留双方样式定义"
+      }
+    ],
+    "toolPlan": [
+      {
+        "tool": "merge.conflicts",
+        "targetPath": "server/orchestrator/index.mjs",
+        "purpose": "查看发布模式分支与异常捕获块的精确边界"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "server/orchestrator/index.mjs",
+        "purpose": "经确认后在隔离区写入整合后的多模式发布分支"
+      },
+      {
+        "tool": "merge.resolve",
+        "targetPath": "web/console/review-panel.css",
+        "purpose": "经确认后保留双方样式规则"
+      },
+      {
+        "tool": "merge.verify",
+        "targetPath": null,
+        "purpose": "校验语法并运行创作者审批与冲突分诊测试"
+      }
+    ],
+    "recommendedMemberId": null,
+    "autoPublishAllowed": false,
+    "needsUserConfirmation": true
+  },
+  {
+    "schemaVersion": "v2.pool_rebalance",
+    "triggerEvent": "unmerged_branch_backlog",
+    "audienceMode": "pro_dev",
+    "deltaSummary": "检测到 T28、T29 虽已标完成但分支未合入 main，先按依赖顺序执行 rebase_and_merge 收口并刷新代码统计，待主分支同步后再放行新任务 T35。",
+    "weightOverrides": [
+      {
+        "memberId": "cli_codex",
+        "availability": "active",
+        "effectiveWeight": 0.7,
+        "policyTag": "merge_drain_priority",
+        "maxConcurrentTasks": 1,
+        "reason": "串行处理未合入分支变基与合入收口，避免并发制造更大冲突。"
+      },
+      {
+        "memberId": "gui_gemini",
+        "availability": "active",
+        "effectiveWeight": 0.3,
+        "policyTag": "hold_until_merged",
+        "maxConcurrentTasks": 1,
+        "reason": "待未合入分支落盘 main 后再承接 T35 UI 交互开发。"
+      }
+    ],
+    "reassignments": [
+      {
+        "taskId": "T28",
+        "actionMode": "rebase_and_merge",
+        "previousMemberId": "cli_codex",
+        "newMemberId": "cli_codex",
+        "thinkingLevel": "medium",
+        "reason": "已有已提交分支，优先合入 main 收口。"
+      },
+      {
+        "taskId": "T29",
+        "actionMode": "rebase_and_merge",
+        "previousMemberId": "cli_codex",
+        "newMemberId": "cli_codex",
+        "thinkingLevel": "medium",
+        "reason": "紧随 T28 顺序变基合入，避免与后续编辑器分支冲突扩大。"
+      },
+      {
+        "taskId": "T35",
+        "actionMode": "dispatch_new",
+        "previousMemberId": "gui_gemini",
+        "newMemberId": "gui_gemini",
+        "thinkingLevel": "medium",
+        "reason": "等未合入分支全部合入 main 刷新基线后再启动派发。"
+      }
+    ],
+    "protectedQuotas": [],
+    "needsUserConfirmation": true,
+    "safetyNotes": [
+      "合入前需先确认 main 无未提交脏改动，且每次最终合入必须经用户确认。"
+    ]
+  }
+]

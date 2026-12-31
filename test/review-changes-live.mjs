@@ -121,7 +121,17 @@ try {
   await dialog.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
-  console.log("Review changes browser checks passed");
+  await panel.locator("#btn-review-gen-brief").click();
+  const draft = panel.getByText("带入返工草稿");
+  await draft.click();
+  const reason = panel.locator("#review-rework-reason");
+  assert.ok((await reason.inputValue()).includes("验证"));
+  await reason.fill("请保留我的补充意见");
+  await draft.click();
+  assert.equal(await reason.inputValue(), "请保留我的补充意见");
+  assert.deepEqual(writes.map(url => url.split("/").pop()), ["review-brief"]);
+  assert.deepEqual(errors, []);
+  console.log("Review changes and editable rework draft browser checks passed");
 } finally {
   await browser?.close();
   await app.stop();

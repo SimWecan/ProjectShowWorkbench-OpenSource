@@ -215,18 +215,22 @@ test("对话框撤回：用户消息连同同回合 AI 回复一起移除，且�
 
 test("对话框 UI 契约：停止按钮、排队坞、撤回入口与接口调用均已接线", () => {
   const html = fs.readFileSync(path.join(REPO_ROOT, "web/console.html"), "utf8");
-  const js = fs.readFileSync(path.join(REPO_ROOT, "web/console/main.js"), "utf8");
+  const mainJs = fs.readFileSync(path.join(REPO_ROOT, "web/console/main.js"), "utf8");
+  const chatJs = fs.readFileSync(path.join(REPO_ROOT, "web/console/chat-drawer.js"), "utf8");
 
   assert.match(html, /id="btn-stop-run"/);
   assert.match(html, /id="queue-dock"/);
   assert.match(html, /id="queue-list"/);
   assert.match(html, /id="run-pill"/);
 
-  assert.match(js, /function stopActiveRun\(/);
-  assert.match(js, /function recallSentMessage\(/);
-  assert.match(js, /function enqueueMessage\(/);
-  assert.match(js, /\/api\/command\/\$\{encodeURIComponent\(inf\.commandId\)\}\/stop/);
-  assert.match(js, /commandId: cid/);
-  assert.match(js, /排队发送/);
-  assert.match(js, /state\.queue\.shift\(\)/);
+  assert.match(mainJs, /import\("\/web\/console\/chat-drawer\.js"\)/);
+  assert.match(mainJs, /createChatDrawer\(/);
+
+  assert.match(chatJs, /function stopActiveRun\(/);
+  assert.match(chatJs, /function recallSentMessage\(/);
+  assert.match(chatJs, /function enqueueMessage\(/);
+  assert.match(chatJs, /\/api\/command\/\$\{encodeURIComponent\(inf\.commandId\)\}\/stop/);
+  assert.match(chatJs, /commandId: cid/);
+  assert.match(chatJs, /排队发送/);
+  assert.match(chatJs, /state\.queue\.shift\(\)/);
 });

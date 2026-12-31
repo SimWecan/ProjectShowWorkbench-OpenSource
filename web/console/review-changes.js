@@ -1,3 +1,4 @@
+import { node, button, showDialog } from "./dom.js";
 // A read-only view. Its selection and scroll position are independent of inbox SSE renders.
 export function parseDiffLines(diffText = "") {
   diffText = String(diffText ?? "");
@@ -23,20 +24,6 @@ export function parseDiffLines(diffText = "") {
     if (text.startsWith(" ")) return { type: "context", oldLine: oldLine++, newLine: newLine++, text };
     return { type: "context", text };
   });
-}
-
-function node(tag, cls, text = "") {
-  const item = document.createElement(tag);
-  item.className = cls;
-  item.textContent = text;
-  return item;
-}
-
-function button(label, action, cls = "btn btn-xs") {
-  const item = node("button", cls, label);
-  item.type = "button";
-  item.addEventListener("click", action);
-  return item;
 }
 
 export function fileStats(file) {
@@ -84,26 +71,24 @@ function renderDiff(view, diff) {
   appendPage();
 }
 
-export function createReviewChanges(api) {
+export function createReviewChanges(api, workspace) {
   let active = null;
 
   function close() {
     active?.close();
   }
 
-  function open(taskId, preferredPath = "") {
-    if (!taskId) return;
+  function openModal({ live, preferredPath = "", loadList, loadDiff, restoreFocus }) {
     close();
     const dialog = node("dialog", "file-modal review-changes");
     active = dialog;
     dialog.setAttribute("aria-label", "查看改动");
-    const base = "/api/tasks/" + encodeURIComponent(taskId);
     let revision = 0;
     let selection = preferredPath;
     const heading = node("header", "file-modal-head changes-heading");
     const title = node("strong", "file-modal-title changes-title", "查看改动");
     const summary = node("div", "changes-summary");
-    const refresh = button("刷新", load);
+    const refresh = button("刷新", live?.refresh || load);
     const maximize = button("放大", () => {
       maximize.textContent = dialog.classList.toggle("maximized") ? "还原" : "放大";
     });
@@ -129,15 +114,6 @@ export function createReviewChanges(api) {
     view.setAttribute("aria-label", "文件差异，左列为原行号，右列为新行号");
     detail.append(bar, view);
     dialog.append(heading, body);
-    // Keep global console shortcuts out of the modal. Native Escape still closes it.
-    dialog.addEventListener("keydown", event => event.stopPropagation());
-    dialog.addEventListener("click", event => {
-      if (event.target !== dialog) return;
-      // The resize handle belongs to the dialog itself. Only dismiss clicks on the backdrop.
-      const rect = dialog.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right ||
-          event.clientY < rect.top || event.clientY > rect.bottom) close();
-    });
     const resize = new ResizeObserver(() => {
       list.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
@@ -149,15 +125,11 @@ export function createReviewChanges(api) {
       active = null;
       // The trigger may have been replaced by an inbox refresh while the dialog was open.
       if (document.activeElement === document.body) {
-        const fileRow = preferredPath && [...document.querySelectorAll("[data-review-file]")].find(el =>
-          el.dataset.reviewFile === preferredPath && el.closest("[data-review-task-id]")?.dataset.reviewTaskId === taskId);
-        const trigger = fileRow || [...document.querySelectorAll("[data-changes-task]")].find(el => el.dataset.changesTask === taskId);
-        trigger?.focus({ preventScroll: true });
+        restoreFocus?.();
       }
     });
-    document.body.append(dialog);
-    dialog.showModal();
-    load();
+    showDialog(dialog);
+    if (live) live.observe(dialog, load); else load();
 
     function current(request) {
       return active === dialog && dialog.open && request === revision;
@@ -173,7 +145,7 @@ export function createReviewChanges(api) {
       view.scrollTo(0, 0);
       view.replaceChildren(node("p", "changes-message", "正在读取文件差异…"));
       try {
-        const { diff } = await api("GET", base + "/diff?path=" + encodeURIComponent(file.path));
+        const diff = await loadDiff(file);
         if (!current(request)) return;
         if (!diff || diff.path !== file.path) throw new Error("文件已变化，请刷新改动清单。");
         renderDiff(view, diff);
@@ -185,25 +157,24 @@ export function createReviewChanges(api) {
       }
     }
 
-    async function load() {
+    async function load(snapshot) {
       const request = ++revision;
       refresh.disabled = true;
       summary.replaceChildren();
       body.replaceChildren(node("p", "changes-message", "正在读取改动清单…"));
       try {
-        const { review } = await api("GET", base + "/review");
+        if (live && snapshot?.error) throw Error(snapshot.error);
+        const data = await loadList(snapshot?.sample);
         if (!current(request)) return;
-        if (review?.taskId !== taskId) throw new Error("无法确认任务，请刷新后重试。");
-        title.textContent = "查看改动 · " + (review.title || taskId);
-        title.title = [review.title, review.branch || review.workDir].filter(Boolean).join(" · ");
-        const files = review.fileStats || [];
-        if (!review.isGitRepo || !files.length) {
-          const text = review.isGitRepo ? "当前工作区相对基线暂无改动。" : "当前工作区不是 Git 仓库，无法显示差异。";
-          body.replaceChildren(node("p", "changes-message", text));
+        const files = data.files || [];
+        title.textContent = data.titleText || "查看改动";
+        title.title = data.titleTooltip || title.textContent;
+        if (!data.isGitRepo || !files.length) {
+          body.replaceChildren(node("p", "changes-message", data.emptyText || "当前暂无改动。"));
           return;
         }
         summary.append(node("span", "", files.length + " 个文件"),
-          fileStats({ added: review.totalAdded, deleted: review.totalDeleted }));
+          fileStats({ added: data.totalAdded || 0, deleted: data.totalDeleted || 0 }));
         list.replaceChildren();
         body.replaceChildren(list, detail);
         const index = selection ? files.findIndex(file => file.path === selection) : 0;
@@ -232,5 +203,77 @@ export function createReviewChanges(api) {
     }
   }
 
-  return { open, close };
+  function open(taskId, preferredPath = "", opts = {}) {
+    if (!taskId) return;
+    const base = "/api/tasks/" + encodeURIComponent(taskId);
+    const commit = opts.commit || "";
+    openModal({
+      preferredPath,
+      async loadList() {
+        const { review } = await api("GET", base + "/review");
+        if (review?.taskId !== taskId) throw new Error("无法确认任务，请刷新后重试。");
+        const matchedCommit = commit ? (review.historyCommits || []).find(c => c.sha === commit) : null;
+        const files = commit ? (matchedCommit?.files || opts.files || []) : (review.fileStats || []);
+        const totalAdded = commit ? (matchedCommit?.added ?? files.reduce((s, f) => s + (f.added || 0), 0)) : review.totalAdded;
+        const totalDeleted = commit ? (matchedCommit?.deleted ?? files.reduce((s, f) => s + (f.deleted || 0), 0)) : review.totalDeleted;
+        return {
+          titleText: commit
+            ? "提交改动 · " + (opts.label || commit.slice(0, 7))
+            : (review.isHistory ? "历史改动 · " : "查看改动 · ") + (review.title || taskId),
+          titleTooltip: [review.title, commit || review.branch || review.workDir].filter(Boolean).join(" · "),
+          isGitRepo: Boolean(review.isGitRepo),
+          files,
+          totalAdded,
+          totalDeleted,
+          emptyText: review.isGitRepo
+            ? (review.isHistory ? "该任务暂无历史代码改动。" : "当前工作区相对基线暂无改动。")
+            : "当前工作区不是 Git 仓库，无法显示差异。",
+        };
+      },
+      async loadDiff(file) {
+        const q = "/diff?path=" + encodeURIComponent(file.path) + (commit ? "&commit=" + encodeURIComponent(commit) : "");
+        const { diff } = await api("GET", base + q);
+        return diff;
+      },
+      restoreFocus() {
+        const fileRow = preferredPath && [...document.querySelectorAll("[data-review-file]")].find(el =>
+          el.dataset.reviewFile === preferredPath && el.closest("[data-review-task-id]")?.dataset.reviewTaskId === taskId);
+        const trigger = fileRow || [...document.querySelectorAll("[data-changes-task]")].find(el => el.dataset.changesTask === taskId);
+        trigger?.focus({ preventScroll: true });
+      },
+    });
+  }
+
+  function openProject(projectId, preferredPath = "") {
+    if (!projectId) return;
+    const base = "/api/projects/" + encodeURIComponent(projectId);
+    openModal({
+      preferredPath, live: workspace,
+      async loadList(sample) {
+        const { changes } = sample || await api("GET", base + "/changes");
+        if (changes?.projectId !== projectId) throw new Error("无法确认工程，请刷新后重试。");
+        return {
+          titleText: "工作区改动 · " + (changes.title || projectId),
+          titleTooltip: [changes.title, changes.branch || changes.workDir].filter(Boolean).join(" · "),
+          isGitRepo: Boolean(changes.isGitRepo),
+          files: changes.fileStats || [],
+          totalAdded: changes.totalAdded || 0,
+          totalDeleted: changes.totalDeleted || 0,
+          emptyText: changes.isGitRepo
+            ? "当前工作区暂无未提交改动。"
+            : "当前工程不是 Git 仓库，无法显示差异。",
+        };
+      },
+      async loadDiff(file) {
+        const { diff } = await api("GET", base + "/diff?path=" + encodeURIComponent(file.path));
+        if (diff?.projectId && diff.projectId !== projectId) throw Error("工程已切换");
+        return diff;
+      },
+      restoreFocus() {
+        document.querySelector('[data-action="open-workspace-changes"]')?.focus({ preventScroll: true });
+      },
+    });
+  }
+
+  return { open, openProject, close };
 }

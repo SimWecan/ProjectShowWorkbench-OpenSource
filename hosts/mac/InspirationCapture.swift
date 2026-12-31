@@ -1,6 +1,6 @@
 // hosts/mac/InspirationCapture.swift
 // ProjectShow P6.6 macOS 灵感后台捕获桥接：
-// 1. 可配置全局热键（Carbon RegisterEventHotKey）优先捕获当前选中文本，取不到时回退到剪贴板；
+// 1. 可配置全局热键（Carbon RegisterEventHotKey）唤出灵感草稿并预填安全文本；
 // 2. 可选剪贴板监听（默认关闭，按 changeCount 只处理新内容，密码管理器 Concealed 类型直接跳过）；
 // 3. 密钥/Token/密码模式在宿主侧先做安全拦截，捕获后静默回传 /api/inspirations/capture；
 // 4. 配置由本地服务提供，宿主定时/由页面通知刷新，禁用的热键会主动注销，避免继续占用系统快捷键。
@@ -108,13 +108,18 @@ enum InspirationCaptureSafety {
         "\\bAKIA[0-9A-Z]{16}\\b",
         "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
         "\\bBearer\\s+[A-Za-z0-9._~+/=-]{12,}",
-        "\\btf_[A-Za-z0-9_-]{12,}\\b",
+        "\\b(?:ps|tf)_[A-Za-z0-9_-]{12,}\\b",
         "(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|密码)\\s*[:=：]\\s*[\"']?[^\\s\"',;，。]{6,}",
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
     static func containsSensitiveContent(_ text: String) -> Bool {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return patterns.contains { $0.firstMatch(in: text, options: [], range: range) != nil }
+    }
+
+    static func safeDraft(_ text: String) -> String {
+        guard !containsSensitiveContent(text) else { return "" }
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
     }
 
     static func isConcealedPasteboard(_ pasteboard: NSPasteboard) -> Bool {
@@ -144,13 +149,16 @@ enum InspirationCaptureSafety {
 }
 
 final class InspirationCaptureClient {
-    private let baseUrl: URL
+    private let lock = NSLock()
+    private var baseUrl: URL
     private let repoRoot: String?
+    private let dataDir: String?
     private let session: URLSession
 
-    init(baseUrl: URL, repoRoot: String?) {
+    init(baseUrl: URL, repoRoot: String?, dataDir: String? = nil) {
         self.baseUrl = baseUrl
         self.repoRoot = repoRoot
+        self.dataDir = dataDir
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 3
         config.timeoutIntervalForResource = 5
@@ -158,12 +166,43 @@ final class InspirationCaptureClient {
         self.session = URLSession(configuration: config)
     }
 
+    func updateBaseUrl(_ nextUrl: URL) {
+        guard nextUrl.scheme?.lowercased() == "http",
+              let host = nextUrl.host?.lowercased(),
+              isLoopbackHostName(host) else {
+            return
+        }
+        lock.lock()
+        baseUrl = nextUrl
+        lock.unlock()
+    }
+
+    private func activeBaseUrl() -> URL {
+        if let discovered = discoverRuntimeBaseUrl(repoRoot: repoRoot, dataDir: dataDir) {
+            lock.lock()
+            baseUrl = discovered
+            lock.unlock()
+            return discovered
+        }
+        lock.lock()
+        let current = baseUrl
+        lock.unlock()
+        return current
+    }
+
     private func readToken() -> String? {
         if let env = ProcessInfo.processInfo.environment["PROJECTSHOW_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
             return env
         }
-        guard let root = repoRoot, !root.isEmpty else { return nil }
-        let tokenPath = (root as NSString).appendingPathComponent("data/.token")
+        let tokenPath: String
+        if let customDir = dataDir?.trimmingCharacters(in: .whitespacesAndNewlines), !customDir.isEmpty {
+            tokenPath = (customDir as NSString).appendingPathComponent(".token")
+        } else if let envDir = ProcessInfo.processInfo.environment["PROJECTSHOW_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envDir.isEmpty {
+            tokenPath = (envDir as NSString).appendingPathComponent(".token")
+        } else {
+            guard let root = repoRoot, !root.isEmpty else { return nil }
+            tokenPath = (root as NSString).appendingPathComponent("data/.token")
+        }
         guard let raw = try? String(contentsOfFile: tokenPath, encoding: .utf8) else { return nil }
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return token.isEmpty ? nil : token
@@ -171,7 +210,8 @@ final class InspirationCaptureClient {
 
     func fetchConfig(completion: @escaping (InspirationCaptureConfig?) -> Void) {
         guard let token = readToken() else { completion(nil); return }
-        var request = URLRequest(url: baseUrl.appendingPathComponent("api/inspirations/capture/config"))
+        let targetBase = activeBaseUrl()
+        var request = URLRequest(url: targetBase.appendingPathComponent("api/inspirations/capture/config"))
         request.setValue(token, forHTTPHeaderField: "x-ps-token")
         session.dataTask(with: request) { data, response, _ in
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, let data,
@@ -192,7 +232,8 @@ final class InspirationCaptureClient {
 
     func capture(text: String, source: String, completion: ((Bool) -> Void)? = nil) {
         guard let token = readToken() else { completion?(false); return }
-        var request = URLRequest(url: baseUrl.appendingPathComponent("api/inspirations/capture"))
+        let targetBase = activeBaseUrl()
+        var request = URLRequest(url: targetBase.appendingPathComponent("api/inspirations/capture"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(token, forHTTPHeaderField: "x-ps-token")
@@ -275,11 +316,19 @@ final class InspirationCaptureBridge {
     private var configFetchInFlight = false
     private var lastChangeCount = NSPasteboard.general.changeCount
     private var started = false
+    var onQuickNote: ((String) -> Void)?
+    var onHotkeyConflict: (() -> Void)?
+    private var rejectedSpec: InspirationHotkeySpec?
     var onCaptureFeedback: ((String) -> Void)?
 
-    init(baseUrl: URL, repoRoot: String?) {
-        self.client = InspirationCaptureClient(baseUrl: baseUrl, repoRoot: repoRoot)
+    init(baseUrl: URL, repoRoot: String?, dataDir: String? = nil) {
+        self.client = InspirationCaptureClient(baseUrl: baseUrl, repoRoot: repoRoot, dataDir: dataDir)
         self.hotkeyManager.onHotKey = { [weak self] in self?.handleGlobalHotKey() }
+    }
+
+    func updateBaseUrl(_ nextUrl: URL) {
+        client.updateBaseUrl(nextUrl)
+        refreshConfigNow()
     }
 
     func start() {
@@ -319,8 +368,14 @@ final class InspirationCaptureBridge {
         config = next
         if next.enabled, let spec = InspirationHotkeySpec.parse(next.hotkey) {
             if currentHotkey != spec {
-                if hotkeyManager.register(spec) { currentHotkey = spec }
-                else { currentHotkey = nil }
+                if hotkeyManager.register(spec) {
+                    currentHotkey = spec
+                    rejectedSpec = nil
+                } else {
+                    currentHotkey = nil
+                    if rejectedSpec != spec { onHotkeyConflict?() }
+                    rejectedSpec = spec
+                }
             }
         } else {
             hotkeyManager.unregister()
@@ -350,14 +405,12 @@ final class InspirationCaptureBridge {
 
     private func handleGlobalHotKey() {
         guard config.enabled else { return }
-        var text = InspirationCaptureSafety.selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if text.isEmpty {
-            let pasteboard = NSPasteboard.general
-            guard !InspirationCaptureSafety.isConcealedPasteboard(pasteboard) else { return }
-            text = (pasteboard.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !text.isEmpty, !InspirationCaptureSafety.containsSensitiveContent(text) else { return }
-        sendCapture(text, source: "hotkey")
+        let board = NSPasteboard.general
+        let text = InspirationCaptureSafety.isConcealedPasteboard(board) ? "" :
+            (board.string(forType: .string) ?? InspirationCaptureSafety.selectedText() ?? "")
+        let draft = InspirationCaptureSafety.safeDraft(text)
+        if let onQuickNote { onQuickNote(draft) }
+        else if !draft.isEmpty { sendCapture(draft, source: "hotkey") }
     }
 
     private func sendCapture(_ text: String, source: String) {
@@ -373,6 +426,10 @@ final class InspirationCaptureBridge {
 func runInspirationCaptureSelfTest() -> Bool {
     let cases: [(String, Bool)] = [
         ("parse option+command+i", InspirationHotkeySpec.parse("option+command+i") != nil),
+        ("empty draft", InspirationCaptureSafety.safeDraft("   ").isEmpty),
+        ("bounded draft", InspirationCaptureSafety.safeDraft(String(repeating: "字", count: 4010)).count == 4000),
+        ("draft excludes passwords", InspirationCaptureSafety.safeDraft("password: " + String(repeating: "x", count: 20)).isEmpty),
+        ("custom shortcut", InspirationHotkeySpec.parse("command+shift+alt+7") != nil),
         ("parse alt+cmd+i", InspirationHotkeySpec.parse("alt+cmd+i") != nil),
         ("parse ⌥⌘I", InspirationHotkeySpec.parse("⌥⌘I") != nil),
         ("reject modifierless hotkey", InspirationHotkeySpec.parse("i") == nil),
@@ -390,8 +447,8 @@ func runInspirationCaptureSelfTest() -> Bool {
 }
 
 /// 宿主到本地服务的无界面连通性探针：验证 Token 文件、配置接口与字段解析。
-func runInspirationCaptureConnectionProbe(baseUrl: URL, repoRoot: String?) -> Bool {
-    let client = InspirationCaptureClient(baseUrl: baseUrl, repoRoot: repoRoot)
+func runInspirationCaptureConnectionProbe(baseUrl: URL, repoRoot: String?, dataDir: String? = nil) -> Bool {
+    let client = InspirationCaptureClient(baseUrl: baseUrl, repoRoot: repoRoot, dataDir: dataDir)
     let semaphore = DispatchSemaphore(value: 0)
     var fetched: InspirationCaptureConfig?
     client.fetchConfig { config in

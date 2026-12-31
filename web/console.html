@@ -9,8 +9,20 @@
   <link rel="stylesheet" href="/web/console/command-dock.css">
   <link rel="stylesheet" href="/web/console/review-panel.css">
   <link rel="stylesheet" href="/web/console/domino-glow.css">
+  <link rel="stylesheet" href="/web/console/crazy-warroom.css">
+  <link rel="stylesheet" href="/web/console/onboarding-tour.css">
   <link rel="icon" type="image/png" href="/brand/logo-64.png">
   <title>Terrafin ProjectshowWorkbench · 多 AI 协同指挥台</title>
+  <script>
+    (function () {
+      var r = document.documentElement;
+      if (r.dataset.platform) return;
+      var q = /[?&]platform=(macos|win11)\b/i.exec(location.search);
+      if (q) { r.dataset.platform = q[1].toLowerCase(); return; }
+      var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
+      r.dataset.platform = /win/i.test(p) ? "win11" : "macos";
+    })();
+  </script>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -30,6 +42,32 @@
       font-size: 11.5px; background: var(--accent-soft);
       padding: 1px 6px; border-radius: 5px; color: var(--text);
     }
+
+    .assistant-dialog {
+      width: min(420px, 92vw); max-height: 82vh; overflow: auto; padding: 20px;
+      background: var(--bg-sidebar); border: 1px solid var(--line-strong); color: var(--text);
+      border-radius: 16px; box-shadow: 0 14px 60px #0004;
+    }
+    .assistant-dialog::backdrop { background: #080c1473; backdrop-filter: blur(3px); }
+    .assistant-dialog header, .assistant-dialog footer, .depth-range {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .assistant-dialog strong { font-size: 15px; overflow-wrap: anywhere; }
+    .assistant-dialog p, .assistant-dialog output { color: var(--muted); font-size: 12px; }
+    .assistant-dialog output { white-space: pre-line; display: block; overflow-wrap: anywhere; }
+    .assistant-dialog footer { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+    .depth-range { padding-block: 14px; color: var(--accent); }
+    #view-depth { flex: 1; min-width: 0; accent-color: var(--accent); }
+    #plan-options .btn, #mini-log .dispatch-choice {
+      display: block; width: 100%; text-align: left; white-space: pre-line; overflow-wrap: anywhere;
+      border: 1px solid var(--line-strong); font-size: 12px; padding: 10px; margin: 8px 0;
+      border-radius: 10px; background: var(--bg); line-height: 1.6; color: var(--text);
+    }
+    #mini-log .dispatch-choice:first-child, #plan-options .btn:hover, #mini-log .dispatch-choice:hover {
+      border-color: var(--accent); background: var(--accent-soft);
+    }
+    #mini-log .dispatch-choice::first-line { color: var(--accent); font-weight: 600; }
+    #mini-log .dispatch-choice:disabled { cursor: default; opacity: .85; }
 
     /* Ultra-clean custom scrollbars */
     ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -400,6 +438,57 @@
       transition: border-color .12s, background .12s, color .12s;
     }
     .task-filter-btn:hover { border-color: var(--line-strong); color: var(--text); }
+    .task-tree-chevron { display:inline-flex; align-items:center; justify-content:center; width:14px; height:16px; flex:0 0 14px; cursor:pointer; color:var(--muted); font-size:11px; border-radius:3px; user-select:none; }
+    .task-tree-chevron:hover { background:rgba(114,183,255,.16); color:var(--text); }
+    .task-tree-chevron:focus-visible { outline:1px solid var(--accent); }
+    .task-tree-chevron.is-filter-bypass { opacity:.7; }
+    .task-leaf-summary { display:inline-flex; align-items:center; font-size:10px; color:var(--muted); background:rgba(255,255,255,.04); border:1px solid var(--line); border-radius:6px; padding:0 4px; cursor:pointer; white-space:nowrap; }
+    .task-leaf-summary:hover { color:var(--text); border-color:var(--accent-border); }
+    .task-leaf-summary.has-issue { border-color:rgba(255,142,153,.45); color:#ff9aa4; }
+    .tree-batch-chip { display:inline-flex; align-items:center; font-size:10px; border-radius:6px; padding:0 5px; margin-left:2px; cursor:pointer; border:1px solid rgba(114,183,255,.45); color:#72b7ff; white-space:nowrap; }
+    .tree-batch-chip.is-paused { border-color:rgba(255,210,125,.5); color:#ffd27d; }
+    .st-pill.is-ai-done { background:rgba(110,231,192,.14); font-weight:650; }
+    .task-filter-btn.tree-bulk-menu-btn { margin-left:auto; padding:2px 6px; letter-spacing:-1px; }
+    .tree-bulk-pop { z-index:10050; min-width:180px; background:var(--surface, #111a28); border:1px solid var(--line, #2b3c50); border-radius:10px; box-shadow:0 12px 32px rgba(0,0,0,.45); padding:5px; display:flex; flex-direction:column; gap:2px; }
+    .tree-bulk-item { text-align:left; background:transparent; border:0; color:var(--text); padding:6px 10px; border-radius:6px; cursor:pointer; font-size:12px; }
+    .tree-bulk-item:hover { background:rgba(114,183,255,.12); }
+    .tree-modal-card::backdrop { background:rgba(3,8,16,.62); }
+    .tree-modal-card fieldset { margin:0; border:0; padding:0; min-width:0; }
+    .tree-modal-card .tree-modal-actions { position:sticky; bottom:-18px; background:inherit; padding:12px 0; }
+    .tree-modal-card .tree-modal-select { min-width:0; max-width:75%; }
+    .tree-modal-card .tree-preview-skip { max-height:84px; overflow:auto; }
+    .tree-modal-card .tree-modal-error { margin-right:auto; overflow-wrap:anywhere; }
+    .tree-modal-card .tree-modal-actions button { flex:none; }
+    .tree-modal-card[aria-busy=true], .task-ai-badges[aria-busy=true] { cursor:progress; }
+    .task-ai-badges[aria-busy=true] button { opacity:.6; pointer-events:none; }
+    .tree-modal-card { margin:auto; width:min(640px, 94vw); max-height:86vh; overflow:auto; background:var(--bg-sidebar, #111a28); color:var(--text); border:1px solid var(--line); border-radius:14px; padding:18px 20px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+    .tree-modal-title { margin:0 0 8px; font-size:15px; }
+    .tree-modal-card [hidden] { display:none; }
+    .tree-modal-field { display:flex; align-items:center; gap:8px; font-size:12.5px; margin-bottom:10px; }
+    .tree-modal-select { background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font-size:12px; }
+    .tree-modal-radio-group { display:flex; flex-direction:column; gap:6px; margin:6px 0; }
+    .tree-modal-radio { display:flex; align-items:flex-start; gap:7px; font-size:12px; line-height:1.5; cursor:pointer; }
+    .tree-modal-radio input { margin-top:2px; }
+    .tree-subtree-options { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:10px 0; }
+    .tree-preview-head { font-size:12px; font-weight:600; margin:8px 0 4px; }
+    .tree-preview-list { list-style:none; margin:4px 0; padding:0; max-height:180px; overflow:auto; font-size:12px; }
+    .tree-preview-item { padding:2px 0; }
+    .tree-preview-skip { font-size:11px; color:var(--muted); margin-top:6px; }
+    .tree-modal-error { color:#ff9aa4; font-size:12px; margin-top:8px; }
+    .tree-modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+    .tree-batch-panel { margin-top:10px; border:1px solid rgba(114,183,255,.3); border-radius:10px; padding:10px 12px; font-size:12px; }
+    .tree-batch-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .tree-batch-status.is-active { color:#72b7ff; border-color:#72b7ff55; }
+    .tree-batch-status.is-paused { color:#ffd27d; border-color:#ffd27d55; }
+    .tree-batch-status.is-completed { color:var(--status-success); border-color:var(--status-success); }
+    .tree-batch-meta { color:var(--muted); font-size:11px; margin-top:6px; }
+    .tree-batch-bar { height:5px; background:rgba(255,255,255,.07); border-radius:999px; overflow:hidden; margin-top:6px; }
+    .tree-batch-bar > i { display:block; height:100%; background:linear-gradient(90deg,var(--mint, #6ee7c0),var(--accent, #72b7ff)); }
+    .tree-batch-note { margin-top:6px; color:var(--text); font-size:11.5px; }
+    .tree-batch-queue { margin:6px 0 0; padding-left:18px; font-size:11px; color:var(--muted); max-height:140px; overflow:auto; }
+    .tree-batch-qitem.is-done { color:var(--status-success); }
+    .tree-batch-qitem.is-failed { color:#ff9aa4; }
+    .tree-batch-actions { margin-top:8px; }
     .task-filter-btn[aria-pressed="true"] {
       border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-weight: 650;
     }
@@ -821,8 +910,10 @@
       background: var(--surface-hover) !important;
     }
     .task-ai-popover {
-      position: fixed; z-index: 9990;
-      min-width: 224px; max-width: 340px;
+      position: fixed; z-index: 9990; box-sizing: border-box;
+      min-width: min(224px, calc(100vw - 16px));
+      max-width: min(340px, calc(100vw - 16px));
+      max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain;
       padding: 9px 10px; border-radius: 13px;
       border: 1px solid var(--accent-border);
       background: var(--surface);
@@ -834,6 +925,7 @@
       from { opacity: 0; transform: translateX(-6px) scale(.96); }
       to { opacity: 1; transform: translateX(0) scale(1); }
     }
+    .task-ai-popover > * { flex-shrink: 0; }
     .task-ai-popover-head {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       font-size: 11px; color: var(--muted);
@@ -845,6 +937,11 @@
     .task-ai-popover-hint {
       font-size: 10.5px; color: var(--faint); line-height: 1.35;
     }
+    .task-ai-popover-summary {
+      color: var(--muted); font-size: 11px; line-height: 1.5;
+      overflow-wrap: anywhere; white-space: normal;
+    }
+    .task-ai-popover-summary.is-error { color: var(--status-danger); }
     .task-ai-badges {
       display: flex; flex-wrap: wrap; gap: 6px;
     }
@@ -881,11 +978,6 @@
     .task-ai-badge-dot.ok { background: var(--status-success); }
     .task-ai-badge-check {
       font-size: 10px; color: var(--accent); font-weight: 700;
-    }
-    .task-ai-affinity {
-      flex: 0 0 100%; padding: 2px 3px 0; text-align: center;
-      color: var(--muted); font-size: 9px; font-weight: 500; line-height: 1.35;
-      white-space: normal; overflow-wrap: anywhere;
     }
     .task-ai-popover-foot {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
@@ -1035,13 +1127,17 @@
     .client-hs.ok::before { background: var(--status-success); }
     .client-hs.err { color: var(--status-error); }
     .client-hs.err::before { background: var(--status-error); }
-    .client-affinity {
-      max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      color: var(--muted); font-size: 9.5px; line-height: 1.35;
+    .client-tile.is-recommended,
+    .task-ai-badge.is-recommended {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      box-shadow: 0 0 0 1px var(--accent-soft), 0 0 18px var(--accent-soft);
     }
-    .client-affinity[hidden], .task-ai-affinity[hidden] { display: none; }
-    .client-affinity.is-enough { color: var(--text); }
-    .client-affinity.is-recommended, .task-ai-affinity.is-recommended { color: var(--accent); font-weight: 650; }
+    .client-tile.is-recommended::before,
+    .task-ai-badge.is-recommended::before {
+      content: ""; position: absolute; inset: -3px; border-radius: inherit;
+      pointer-events: none; box-shadow: 0 0 16px var(--accent-soft);
+    }
     .tile-edit {
       position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
       width: 18px; height: 18px; border-radius: 5px; border: 0;
@@ -1050,6 +1146,23 @@
     }
     .client-tile:hover .tile-edit { opacity: 1; }
     .tile-edit:hover { background: rgba(110, 231, 192, .16); color: var(--accent); }
+    .client-tile.quota-exhausted { opacity: .66; border-style: dashed; }
+    .client-meta-row { display: flex; align-items: center; gap: 5px; }
+    .tile-quota {
+      border: 1px solid var(--line); border-radius: 999px; background: transparent;
+      color: var(--faint); font-size: 9px; line-height: 1.25; padding: 1px 5px;
+      cursor: pointer; transition: border-color .14s, color .14s, background .14s;
+    }
+    .tile-quota:hover { border-color: var(--accent-border); color: var(--text); }
+    .tile-quota.qs-ample { color: var(--status-success); border-color: rgba(63, 185, 80, .42); background: rgba(63, 185, 80, .12); }
+    .tile-quota.qs-tight { color: var(--status-waiting); border-color: rgba(210, 153, 34, .48); background: rgba(210, 153, 34, .14); }
+    .tile-quota.qs-exhausted { color: var(--status-error); border-color: rgba(248, 81, 73, .5); background: rgba(248, 81, 73, .14); }
+    .settings-quota-select {
+      height: 24px; padding: 0 6px; font-size: 11px; border-radius: 6px;
+      border: 1px solid var(--line); background: var(--surface); color: var(--text);
+    }
+    #quota-modal { z-index: 75; }
+    .quota-modal { width: min(420px, 92vw); }
 
     /* Center Conversation Feed */
     .chat-viewport {
@@ -1704,6 +1817,21 @@
       color: var(--text); cursor: pointer;
     }
     .sec-file-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .sec-file-chip.is-blocked { border-color: var(--status-error); color: var(--status-error); }
+    .sec-mc-steps {
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control);
+      background: var(--surface); font-size: 11.5px; color: var(--muted);
+    }
+    .sec-mc-step { display: flex; align-items: baseline; gap: 6px; line-height: 1.45; }
+    .sec-mc-tool {
+      flex: 0 0 auto; font-size: 10.5px; padding: 0 5px; border-radius: 4px;
+      border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent);
+    }
+    .sec-mc-notes {
+      font-size: 11px; color: var(--status-waiting); white-space: pre-wrap; line-height: 1.45;
+    }
+    .sec-mc-output[hidden] { display: none; }
     .sec-raw-details {
       border-top: 1px dashed var(--line); padding-top: 6px; font-size: 11.5px; color: var(--muted);
     }
@@ -2219,45 +2347,205 @@
       .flow-state-merge_complete, .flow-state-merge_complete .flow-path-live, .flow-state-rework_return .flow-path-live { animation: none !important; }
       .client-tile:hover, .starter-chip:hover, .task-ai-badge:hover, .task-ai-badge.drop-target { transform: none !important; }
     }
+    .ps-merge-editor { width:min(860px,92vw); padding:18px 20px; background:var(--surface); color:var(--text); border:1px solid var(--line-strong); border-radius:14px; box-shadow:0 20px 56px rgba(0,0,0,.42); }
+    .ps-merge-editor::backdrop { background:rgba(4,8,14,.68); backdrop-filter:blur(4px); }
+    .ps-merge-editor .ps-merge-title { display:block; font-size:15px; font-weight:600; color:var(--text); }
+    .ps-merge-editor .ps-merge-note { margin:10px 0 12px; font-size:13px; color:var(--muted); line-height:1.55; }
+    .ps-merge-editor .ps-merge-note.is-error { padding:10px 12px; border-radius:9px; border:1px solid color-mix(in srgb, #ef4444 38%, var(--line)); background:color-mix(in srgb, #ef4444 10%, var(--bg)); color:var(--text); }
+    .ps-merge-editor textarea { box-sizing:border-box; width:100%; height:52vh; min-height:220px; padding:12px; font:13px/1.6 monospace; background:var(--code-bg, rgba(0,0,0,.24)); color:var(--text); border:1px solid var(--line); border-radius:10px; outline:none; resize:vertical; }
+    .ps-merge-editor textarea:focus { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft, rgba(59,130,246,.2)); }
+    .ps-merge-editor textarea[hidden] { display:none !important; }
+    .ps-merge-editor .ps-merge-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:12px; }
+    .ps-merge-editor .review-decision-row { margin:0; }
+    #terminal-drawer {
+      position:fixed; z-index:50; bottom:0; left:50%; transform:translateX(-50%);
+      width:min(990px,98vw); height:min(440px,62vh); max-height:85vh; overflow:visible;
+      display:flex; flex-direction:column; gap:10px; padding:0 14px 14px;
+      background:var(--surface); border:1px solid var(--line-strong); border-bottom:0;
+      box-shadow:0 -18px 60px rgba(0,0,0,.28); border-radius:16px 16px 0 0;
+    }
+    #terminal-drawer[hidden] { display:none !important; }
+    #terminal-drawer > header {
+      flex:0 0 auto; min-height:56px; margin:0 -14px; padding:10px 14px;
+      cursor:grab; user-select:none; touch-action:none;
+      border-bottom:1px solid var(--line); border-radius:15px 15px 0 0;
+      background:var(--bg-sidebar);
+    }
+    #terminal-drawer.is-dragging > header { cursor:grabbing; }
+    #terminal-drawer.is-custom:not(.large):not([hidden]) {
+      transform:none; bottom:auto; max-height:none;
+      border-bottom:1px solid var(--line-strong); border-radius:14px;
+      box-shadow:0 18px 54px rgba(0, 0, 0, .38);
+    }
+    #terminal-drawer.is-custom:not(.large) > header { border-radius:13px 13px 0 0; }
+    #terminal-drawer.large:not([hidden]) {
+      left:12px !important; top:58px !important; right:12px !important; bottom:12px !important;
+      transform:none !important; width:auto !important; height:auto !important; max-height:none !important;
+      border-bottom:1px solid var(--line-strong); border-radius:14px;
+      box-shadow:0 18px 54px rgba(0, 0, 0, .42);
+    }
+    #terminal-drawer.large > header { border-radius:13px 13px 0 0; }
+    #terminal-drawer :is(header,form,.term-row) { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:0 0 auto; }
+    #terminal-drawer :is(select,input) {
+      flex:1; min-width:100px; height:30px; border:1px solid var(--line); border-radius:7px;
+      background:var(--bg); padding:5px 9px; font-size:12px;
+      transition:border-color .14s, background .14s, box-shadow .14s;
+    }
+    #terminal-drawer :is(select,input):hover:not(:disabled) { border-color:var(--line-strong); background:var(--code-bg); }
+    #terminal-drawer :is(select,input):focus-visible { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+    #terminal-drawer :is(select,input):disabled { opacity:.55; cursor:not-allowed; }
+    .term-heading { display:flex; align-items:center; gap:9px; flex:0 0 auto; }
+    .term-app-icon {
+      display:grid; place-items:center; width:30px; height:30px; border-radius:8px;
+      border:1px solid var(--accent-border); background:var(--accent-soft); color:var(--accent);
+      font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
+    .term-heading-copy { display:flex; flex-direction:column; line-height:1.25; }
+    .term-heading-copy strong { font-size:12.5px; font-weight:650; letter-spacing:.01em; }
+    .term-heading-copy small { margin-top:3px; color:var(--faint); font-size:9.5px; font-weight:400; }
+    #term-target { flex:1 1 210px; max-width:390px; }
+    .term-window-actions { display:flex; align-items:center; gap:4px; margin-left:auto; flex-wrap:nowrap; }
+    .term-window-actions .btn { min-height:28px; }
+    #term-expand, #term-close { min-width:28px; }
+    #term-expand[aria-pressed="true"] { color:var(--accent); border-color:var(--accent-border); background:var(--accent-soft); }
+    #term-path {
+      flex:0 0 auto; margin:0; padding:0 2px; color:var(--muted); overflow-wrap:anywhere;
+      font:10.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    }
+    #term-path::before { content:"执行目录  "; color:var(--faint); font-family:inherit; }
+    #terminal-drawer .term-row { padding:0; gap:6px; }
+    #terminal-drawer .term-row::before { content:"验收"; color:var(--faint); font-size:10px; padding:0 3px; }
+    #term-verify { flex:1 1 240px; }
+    #terminal-drawer pre, #term-command {
+      font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere;
+    }
+    #term-log {
+      position:relative; flex:1 1 auto; min-height:88px; margin:0; padding:12px 14px;
+      background:var(--code-bg); border:1px solid var(--line); border-radius:10px;
+      color:var(--text); overflow:auto; tab-size:2; scrollbar-gutter:stable;
+    }
+    #term-log:empty::before { content:"命令输出将显示在这里…"; color:var(--faint); pointer-events:none; }
+    #term-log:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    #terminal-drawer #term-form {
+      flex-wrap:nowrap; gap:7px; padding:5px 5px 5px 10px;
+      border:1px solid var(--line-strong); border-radius:10px; background:var(--bg);
+    }
+    #terminal-drawer #term-form:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+    .term-prompt { flex:0 0 auto; color:var(--accent); font:600 13px/1 ui-monospace,Menlo,monospace; }
+    #terminal-drawer #term-command { min-width:0; height:28px; padding:3px 4px; border:0; background:transparent; box-shadow:none; }
+    #terminal-drawer #term-command:focus-visible { outline:0; box-shadow:none; }
+    #terminal-drawer #term-run { min-height:28px; padding-inline:14px; }
+    #term-warning { flex:0 0 auto; border-left:3px solid var(--status-waiting); padding:6px 12px; margin:0; }
+    #term-preview { max-height:16vh; overflow:auto; unicode-bidi:plaintext; }
+    #terminal-drawer [hidden] { display:none !important; }
+    @media (max-width:720px) {
+      .term-heading-copy small, #term-open, #term-clear { display:none; }
+      #term-target { flex-basis:150px; }
+      #terminal-drawer .term-row::before { display:none; }
+    }
+    .term-resize { position:absolute; z-index:6; touch-action:none; }
+    .term-resize[data-term-resize="n"] { top:-3px; left:10px; right:10px; height:7px; cursor:ns-resize; }
+    .term-resize[data-term-resize="s"] { bottom:-3px; left:10px; right:10px; height:7px; cursor:ns-resize; }
+    .term-resize[data-term-resize="w"] { left:-3px; top:10px; bottom:10px; width:7px; cursor:ew-resize; }
+    .term-resize[data-term-resize="e"] { right:-3px; top:10px; bottom:10px; width:7px; cursor:ew-resize; }
+    .term-resize[data-term-resize="nw"] { top:-3px; left:-3px; width:12px; height:12px; cursor:nwse-resize; }
+    .term-resize[data-term-resize="ne"] { top:-3px; right:-3px; width:12px; height:12px; cursor:nesw-resize; }
+    .term-resize[data-term-resize="sw"] { bottom:-3px; left:-3px; width:12px; height:12px; cursor:nesw-resize; }
+    .term-resize[data-term-resize="se"] { bottom:-3px; right:-3px; width:12px; height:12px; cursor:nwse-resize; }
+    .term-resize[data-term-resize="nw"]::after,
+    .term-resize[data-term-resize="se"]::after {
+      content:""; position:absolute; width:6px; height:6px; opacity:0; transition:opacity .14s ease;
+    }
+    .term-resize[data-term-resize="nw"]::after {
+      top:4px; left:4px; border-top:2px solid var(--accent); border-left:2px solid var(--accent); border-top-left-radius:3px;
+    }
+    .term-resize[data-term-resize="se"]::after {
+      bottom:4px; right:4px; border-bottom:2px solid var(--accent); border-right:2px solid var(--accent); border-bottom-right-radius:3px;
+    }
+    #terminal-drawer:hover .term-resize[data-term-resize="nw"]::after,
+    #terminal-drawer:hover .term-resize[data-term-resize="se"]::after { opacity:.55; }
+    #terminal-drawer.large .term-resize { display:none; }
+    .profile-mode-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); cursor: pointer; }
+    .profile-onboard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0 8px; }
+    .profile-choice-card { text-align: left; padding: 14px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+    .profile-choice-card:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .profile-choice-card strong { font-size: 14px; }
+    .profile-choice-card span { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    body[data-workspace-profile="creator"] #btn-terminal,
+    body[data-workspace-profile="creator"] .git-tag,
+    body[data-workspace-profile="creator"] [data-dev-only="true"] { display: none !important; }
+    @media (max-width: 640px) { .profile-onboard-grid { grid-template-columns: 1fr; } }
+    .ia-pane { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; overflow:hidden; background:var(--bg); }
+    .ia-bar { display:flex; align-items:center; gap:5px; flex-wrap:wrap; padding:6px 10px; border-bottom:1px solid var(--line); background:var(--surface); }
+    .ia-tool.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .ia-main { display:flex; flex:1 1 auto; min-height:0; overflow:hidden; }
+    .ia-viewport { position:relative; flex:1 1 auto; min-width:0; overflow:hidden; display:flex; align-items:center; justify-content:center; background:repeating-conic-gradient(rgba(127,127,127,.1) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor:crosshair; }
+    .ia-canvas { max-width:none; transform-origin:center center; box-shadow:0 4px 20px rgba(0,0,0,.25); }
+    .ia-side { width:260px; flex:0 0 260px; border-left:1px solid var(--line); background:var(--surface); display:flex; flex-direction:column; gap:8px; padding:10px; overflow:auto; font-size:12px; }
+    .ia-pin-row { display:flex; flex-direction:column; gap:4px; padding:7px; border-radius:8px; border:1px solid var(--line); background:var(--bg); }
+    .ia-pin-head { display:flex; align-items:center; justify-content:space-between; gap:6px; font-weight:600; }
+    .ia-pin-input { width:100%; padding:4px 6px; border-radius:5px; border:1px solid var(--line-strong); background:var(--surface); color:var(--text); font-size:12px; }
+    .ia-export-box { font-size:11.5px; color:var(--muted); border-top:1px solid var(--line); padding-top:8px; word-break:break-all; }
+    .fp-handoff-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 12px; border-top:1px solid var(--line); background:var(--surface); }
+    .fp-handoff-note { flex:1 1 200px; min-width:140px; height:28px; padding:0 8px; border-radius:6px; border:1px solid var(--line-strong); background:var(--bg); color:var(--text); font-size:12px; }
   </style>
+  <link rel="stylesheet" href="/web/console/design-tokens.css">
+  <link rel="stylesheet" href="/web/console/ui-polish.css">
+  <link rel="stylesheet" href="/web/console/dispatch-pipeline.css">
 </head>
 <body>
-  <!-- Compact Unified Native Titlebar -->
+  <!-- Minimal Unified Native Titlebar -->
   <header class="titlebar">
-    <div class="brand">
+    <div class="brand" title="Terrafin ProjectshowWorkbench">
       <img class="brand-logo" src="/brand/logo-64.png" alt="Terrafin ProjectshowWorkbench 商标">
-      <span>Terrafin ProjectshowWorkbench</span>
+      <span>TPW</span>
     </div>
-    <span class="sse-badge" id="sse-badge">连接中…</span>
     <span class="tb-divider" aria-hidden="true"></span>
 
     <div class="project-picker">
-      <select id="project-select" aria-label="选择本机工程"></select>
-      <button type="button" class="btn btn-xs" id="btn-add-project" title="手动选择本机工程文件夹">＋ 工程</button>
+      <div class="project-picker-wrap" id="project-picker-wrap" title="选择本机工程">
+        <span class="project-picker-display" id="project-short-name" aria-hidden="true">请选择工程</span>
+        <svg class="project-picker-caret" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="4 6 8 10 12 6"/>
+        </svg>
+        <select id="project-select" aria-label="选择本机工程"></select>
+      </div>
+      <button type="button" class="btn btn-ghost btn-icon" id="btn-add-project" title="手动选择本机工程文件夹" aria-label="手动选择本机工程文件夹">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"/>
+          <line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+      </button>
     </div>
 
-    <span class="progress-chip" id="progress-summary">叶进度：—</span>
-    <button type="button" class="ledger-today-badge" id="ledger-today-badge" title="今日 Token 消耗；点击打开 Token 账本">今日：—</button>
-    <button type="button" class="insp-reminder-btn" id="btn-inspiration-reminder" title="灵感记录与未完灵感提醒 (⌘⇧I)：记录闪念、由智能助手整理并一键生成新任务树" data-pending-count="0">💡 灵感</button>
+    <div class="tb-spacer" aria-hidden="true"></div>
 
-    <div class="tb-spacer tb-group">
-      <button type="button" class="btn btn-ghost btn-icon" id="btn-handshake-all" title="全局刷新：全通道协议握手、GUI 桥接状态与任务树 (⌘⇧R)" aria-label="全局刷新：全通道协议握手、GUI 桥接状态与任务树">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-          <polyline points="21 3 21 9 15 9"/>
-        </svg>
-      </button>
-      <button type="button" class="btn btn-ghost btn-icon" id="btn-open-settings" title="设置：外观、智能助手、Token 单价、客户端、快捷键与审批权限 (⌘,)" aria-label="打开设置">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"/>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-        </svg>
-      </button>
+    <div class="tb-right">
+      <button type="button" class="profile-mode-pill" id="btn-workspace-profile" data-dev-label="开发者" data-creator-label="创作者" title="点击切换开发者 / 创作者工作模式">开发者</button>
       <span class="tb-divider" aria-hidden="true"></span>
-      <button type="button" class="btn btn-ghost btn-icon" data-panel="sidebar" aria-pressed="true" title="显示 / 最小化左侧工程与任务栏">◧</button>
-      <button type="button" class="btn btn-ghost btn-icon" data-panel="launcher" aria-pressed="true" title="显示 / 最小化顶部 AI 通道栏">⊞</button>
-      <button type="button" class="btn btn-ghost btn-icon" data-panel="inspector" aria-pressed="true" title="显示 / 最小化右侧审批与助手栏">◨</button>
-      <button type="button" class="btn btn-ghost btn-xs" id="btn-reset-layout" title="一键重置所有划分区块尺寸与展开状态">重置布局</button>
+
+      <div class="tb-group tb-quick">
+        <button type="button" class="btn btn-ghost insp-reminder-btn" data-hotkey="openInspiration" id="btn-inspiration-reminder" title="灵感记录与未完灵感提醒 (⌘⇧I)：记录闪念、由智能助手整理并一键生成新任务树" data-pending-count="0"><span class="insp-ic" aria-hidden="true">💡</span><span class="insp-text">灵感</span><span class="insp-badge" hidden></span></button>
+        <button class="btn btn-ghost btn-icon" id="btn-terminal" title="工程终端" aria-label="工程终端" aria-controls="terminal-drawer" aria-expanded="false">&gt;_</button>
+        <button type="button" class="btn btn-ghost btn-xs crazy-tb-btn" id="btn-crazy-warroom" data-dev-only="true" title="疯狂模式护栏配置与只读战情室">⚡ 战情室<span class="crazy-tb-dot" id="crazy-tb-dot" hidden></span></button>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-project-vscode" data-dev-only="true" title="大工程 VS Code 调试（仅作用于整个当前工程根目录，按需探测，不影响派工响应）" aria-label="大工程 VS Code 调试">VS Code</button>
+        <button type="button" class="btn btn-ghost btn-icon" data-hotkey="globalRefresh" id="btn-handshake-all" title="全局刷新：全通道协议握手、GUI 桥接状态与任务树 (⌘⇧R)" aria-label="全局刷新：全通道协议握手、GUI 桥接状态与任务树">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+      </div>
+      <span class="tb-divider" aria-hidden="true"></span>
+
+      <div class="tb-group tb-config">
+        <button type="button" class="btn btn-ghost btn-icon" data-hotkey="openSettings" id="btn-open-settings" title="设置：外观、智能助手、Token 单价、客户端、快捷键与审批权限 (⌘,)" aria-label="打开设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -2266,13 +2554,13 @@
     <svg class="flow-lines-svg" id="flow-lines-svg" aria-hidden="true"></svg>
     <!-- Left Sidebar: Project Files & Task Tree -->
     <aside class="sidebar" id="panel-sidebar" aria-label="工程与任务导航">
-      <div class="seg-bar">
+      <nav class="seg-bar" aria-label="工程导航">
         <div class="seg-tabs" role="tablist">
-          <button type="button" class="seg-tab" role="tab" data-left-tab="tasks" aria-selected="true">任务树</button>
-          <button type="button" class="seg-tab" role="tab" data-left-tab="files" aria-selected="false">文件树</button>
+          <button type="button" class="seg-tab" role="tab" data-left-tab="tasks" data-dev-label="任务树" data-creator-label="创作清单" aria-selected="true">任务树</button>
+          <button type="button" class="seg-tab" role="tab" data-left-tab="files" data-dev-label="文件树" data-creator-label="素材与文稿" aria-selected="false">文件树</button>
         </div>
         <button type="button" class="btn btn-ghost btn-icon" data-panel="sidebar" title="最小化左侧栏" style="width:24px;height:24px;">—</button>
-      </div>
+      </nav>
 
       <div class="pane-body" id="pane-left-tasks">
         <div class="task-filter-bar" id="task-filter-bar" role="group" aria-label="任务状态筛选">
@@ -2282,6 +2570,7 @@
           <button type="button" class="task-filter-btn" data-task-filter="draft" aria-pressed="false">草稿<span class="task-filter-count" data-filter-count="draft">0</span></button>
           <button type="button" class="task-filter-btn" data-task-filter="done" aria-pressed="false">已完成<span class="task-filter-count" data-filter-count="done">0</span></button>
           <button type="button" class="task-filter-btn" data-task-filter="issue" aria-pressed="false">异常<span class="task-filter-count" data-filter-count="issue">0</span></button>
+          <button type="button" class="task-filter-btn tree-bulk-menu-btn" data-tree-bulk-menu="1" title="子任务展开/收起视图控制（不影响任务状态）" aria-label="子任务展开收起控制">▾▸</button>
         </div>
         <div id="task-tree-box"></div>
       </div>
@@ -2291,15 +2580,15 @@
 
       <div class="sidebar-foot" id="panel-left-foot">
         <div class="foot-title" data-min-block-header="leftFoot">
-          <span>工程树与快捷操作</span>
+          <span data-dev-label="工程树与快捷操作" data-creator-label="创作清单与快捷操作">工程树与快捷操作</span>
           <button type="button" class="btn btn-ghost btn-xs" data-min-block="leftFoot" title="最小化 / 展开此区块" style="padding:1px 6px;">▾</button>
         </div>
         <div class="foot-body tree-binding-bar unbound" id="tree-html-binding">
           <button type="button" class="tree-binding-path" id="tree-html-path-label" title="导入或生成任务树 HTML 后，此处会记住地址并支持点击预览；如需主动刷新请点击顶部刷新按钮">未绑定任务树 HTML</button>
         </div>
         <div class="foot-body foot-grid">
-          <button type="button" class="btn btn-xs" id="btn-quick-new-task">＋ 草稿任务</button>
-          <button type="button" class="btn btn-xs btn-primary" id="btn-quick-gen-tree">生成工程树</button>
+          <button type="button" class="btn btn-xs" id="btn-quick-new-task" data-dev-label="＋ 草稿任务" data-creator-label="＋ 新建创作项">＋ 草稿任务</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-quick-gen-tree" data-dev-label="生成工程树" data-creator-label="生成创作清单">生成工程树</button>
           <button type="button" class="btn btn-xs" id="btn-import-tree-html" title="打开系统文件浏览，选择 HTML 文件直接导入工程进度树">导入 HTML</button>
           <button type="button" class="btn btn-xs" id="btn-preview-tree-html" title="打开系统文件浏览，选择 HTML 文件先预览任务树，确认后直接导入">预览 HTML</button>
         </div>
@@ -2373,6 +2662,24 @@
         </div>
       </div>
 
+      <section class="dp" id="dispatch-pipeline" aria-label="多泳道监控" hidden>
+        <div class="dp-line">
+          <button type="button" class="dp-fold" aria-controls="dp-monitor" aria-expanded="true">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 3h12M2 8h12M2 13h12"/><path stroke-width="3" d="M5 3h3M10 8h3M3 13h3"/>
+            </svg>
+            <strong>派工泳道</strong><span id="dp-count"></span><span class="dp-caret">⌄</span>
+          </button>
+          <span class="dp-mode"></span>
+          <button type="button" class="btn btn-primary btn-xs dp-open" aria-haspopup="dialog" aria-controls="dp-designer">＋ 排工设计</button>
+        </div>
+        <div id="dp-monitor">
+          <div class="dp-slots" aria-label="当前工程 GUI 窗口占用"></div>
+          <div class="dp-list"></div>
+        </div>
+        <div class="dp-error" role="status"></div>
+      </section>
+
       <section class="worker-board-viewport" id="worker-board-viewport" aria-label="任务信息卡与运行状态">
         <div class="worker-board" id="worker-board"></div>
       </section>
@@ -2384,19 +2691,47 @@
 
     <!-- Approvals and local assistant -->
     <aside class="inspector" id="panel-inspector" aria-label="审批中心与智能助手">
-      <div class="seg-bar">
+      <div class="seg-bar inspector-head">
         <strong class="approval-heading" id="approval-heading">
           <span class="review-flow-anchor" aria-hidden="true"></span>
           审批中心<span class="tab-badge" id="inbox-badge">0</span>
         </strong>
+        <div class="policy-pop-wrap" id="policy-pop-wrap">
+          <button type="button" class="btn btn-ghost btn-icon policy-trigger" id="btn-approval-policy-pop" data-policy="require_approval" aria-haspopup="menu" aria-expanded="false" aria-controls="approval-policy-popover" title="审批权限：需要审批（点击查看与切换）">
+            <svg class="policy-ic policy-ic-require" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5L4 5v4.6c0 3.7 2.5 6.8 6 7.9 3.5-1.1 6-4.2 6-7.9V5l-6-2.5z"/><path d="M7.4 10.2l1.8 1.8 3.6-3.8"/></svg>
+            <svg class="policy-ic policy-ic-direct" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5L4 5v4.6c0 3.7 2.5 6.8 6 7.9 3.5-1.1 6-4.2 6-7.9V5l-6-2.5z"/><path d="M10 6.8v3.8"/><circle cx="10" cy="13.4" r=".75" fill="currentColor" stroke="none"/></svg>
+            <span id="inbox-policy-summary" class="sr-only">审批权限：需要审批</span>
+          </button>
+          <div class="policy-popover" id="approval-policy-popover" role="menu" aria-label="审批权限模式" hidden>
+            <button type="button" class="policy-opt" role="menuitemradio" data-approval-policy="require_approval" aria-checked="true">
+              <span class="policy-opt-ic" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5L4 5v4.6c0 3.7 2.5 6.8 6 7.9 3.5-1.1 6-4.2 6-7.9V5l-6-2.5z"/><path d="M7.4 10.2l1.8 1.8 3.6-3.8"/></svg>
+              </span>
+              <span class="policy-opt-body">
+                <strong>需要审批</strong>
+                <small>AI 成果与关键授权操作执行前先询问确认</small>
+              </span>
+              <span class="policy-opt-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="policy-opt" role="menuitemradio" data-approval-policy="direct_trust" aria-checked="false">
+              <span class="policy-opt-ic" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5L4 5v4.6c0 3.7 2.5 6.8 6 7.9 3.5-1.1 6-4.2 6-7.9V5l-6-2.5z"/><path d="M10 6.8v3.8"/><circle cx="10" cy="13.4" r=".75" fill="currentColor" stroke="none"/></svg>
+              </span>
+              <span class="policy-opt-body">
+                <strong>直接信任</strong>
+                <small>持续生效：允许被派工 AI 自行测试，通过后自动合并并标为 ✅ 完成</small>
+              </span>
+              <span class="policy-opt-check" aria-hidden="true">✓</span>
+            </button>
+            <div class="policy-pop-foot">
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-open-perm-settings">更多权限设置 ⚙</button>
+            </div>
+          </div>
+        </div>
         <button type="button" class="btn btn-ghost btn-icon" data-panel="inspector" title="最小化右侧栏" style="width:24px;height:24px;">—</button>
       </div>
 
       <div class="pane-body" id="pane-right-inbox">
-        <div class="inbox-policy-hint">
-          <span id="inbox-policy-summary">审批权限：需要审批</span>
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-open-perm-settings" title="在设置窗口中切换审批权限模式">设置权限 ⚙</button>
-        </div>
         <div id="review-panel-box" class="review-panel-host" aria-label="右栏实证审核区" hidden></div>
         <div id="inbox-box" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
@@ -2404,7 +2739,10 @@
       <div class="split-h" id="resizer-dock" title="拖动调整本机指令窗高度" role="separator" aria-orientation="horizontal"></div>
       <section class="sidebar-foot" id="panel-dock" aria-label="本机指令窗">
         <header class="foot-title" data-min-block-header="dock">
-          <strong>智能助手</strong><span id="mini-runtime">本机模型</span>
+          <strong>智能助手</strong>
+          <kbd class="ps-kbd" aria-hidden="true"><span class="kbd-mac">⌘K</span><span class="kbd-win">Ctrl+K</span></kbd>
+          <button type="button" class="btn btn-xs" id="open-profile" aria-haspopup="dialog" title="我的行为画像">画像</button>
+          <span id="mini-runtime">本机模型</span>
           <button type="button" class="btn btn-ghost btn-xs" data-min-block="dock" aria-controls="mini-body" aria-label="收起或展开指令窗">▾</button>
         </header>
         <div class="foot-body" id="mini-body">
@@ -2427,6 +2765,18 @@
       </button>
     </aside>
   </div>
+
+  <!-- Bottom Global Status Bar -->
+  <footer class="statusbar" id="global-statusbar" aria-label="全局状态栏">
+    <div class="sb-left">
+      <span class="sse-badge" id="sse-badge">连接中…</span>
+    </div>
+    <div class="sb-right">
+      <span class="progress-chip" id="progress-summary">叶进度：—</span>
+      <span class="sb-sep" aria-hidden="true">·</span>
+      <button type="button" class="ledger-today-badge" id="ledger-today-badge" title="今日 Token 消耗；点击打开 Token 账本">今日：—</button>
+    </div>
+  </footer>
 
   <section id="classic-chat" role="dialog" aria-labelledby="classic-title" hidden>
     <header class="classic-head">
@@ -2482,6 +2832,14 @@
 
         </div>
       </footer>
+      <span class="chat-resize" data-chat-resize="n" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="s" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="w" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="e" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="nw" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="ne" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="sw" aria-hidden="true"></span>
+      <span class="chat-resize" data-chat-resize="se" aria-hidden="true"></span>
   </section>
 
   <!-- Member Modal -->
@@ -2515,13 +2873,26 @@
           </select>
         </label>
         <label class="field"><span>双击跳转目标（App 名 / URL）</span><input id="f-launch" placeholder="Claude / cursor://"></label>
+        <div class="field" id="row-gui-sessions" style="display:none;">
+          <span>GUI 会话并发（默认串行依次执行；仅客户端支持多窗口时再开启并发）</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="f-gui-max" type="number" min="1" max="10" step="1" value="3" title="最大并发会话数（1–10，串行模式下固定每次 1 个）" style="width:80px;">
+            <select id="f-gui-multi" style="flex:1;min-width:220px;">
+              <option value="false">不支持多窗口并发（默认：窗口空闲后依次串行执行）</option>
+              <option value="true">支持多窗口并发（自动新开独立会话窗口）</option>
+            </select>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:normal;margin-top:4px;">
+            <input id="f-gui-queue" type="checkbox" checked style="width:auto;"> 超出并发上限时自动排队（取消勾选则明确报错）
+          </label>
+        </div>
         <label class="field" id="row-provider"><span>API 厂商预设</span>
           <select id="f-provider">
-            <option value="deepseek">DeepSeek</option>
-            <option value="kimi">Kimi (Moonshot)</option>
-            <option value="gemini">Google Gemini</option>
-            <option value="chatgpt">ChatGPT (OpenAI)</option>
-            <option value="custom">自定义兼容接口</option>
+            <option value="deepseek" data-url="https://api.deepseek.com/v1" data-models="deepseek-chat deepseek-reasoner">DeepSeek</option>
+            <option value="kimi" data-url="https://api.moonshot.cn/v1" data-models="kimi-k2.5 kimi-k2-thinking kimi-k2-0905-preview moonshot-v1-128k moonshot-v1-32k">Kimi (Moonshot)</option>
+            <option value="gemini" data-url="https://generativelanguage.googleapis.com/v1beta/openai" data-models="gemini-2.5-flash gemini-2.5-pro gemini-2.5-flash-lite gemini-2.0-flash">Google Gemini</option>
+            <option value="chatgpt" data-url="https://api.openai.com/v1" data-models="gpt-5.4 gpt-5 gpt-5-mini o4-mini o3 gpt-4.1 gpt-4o">ChatGPT (OpenAI)</option>
+            <option value="custom" data-url="" data-models="">自定义兼容接口</option>
           </select>
         </label>
         <label class="field" id="row-thinking"><span>思考强度</span>
@@ -2550,6 +2921,50 @@
     </div>
   </div>
 
+  <!-- Manual Quota Feedback Modal (T35: zero third-party probing, instant local routing adjustment) -->
+  <div class="modal-bg" id="quota-modal" role="dialog" aria-modal="true" aria-label="成员实时额度反馈">
+    <div class="modal quota-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong id="quota-modal-title" style="font-size:14px;">成员实时额度反馈</strong>
+        <button type="button" class="btn btn-xs" id="btn-close-quota">✕</button>
+      </div>
+      <div class="muted" style="font-size:11.5px;line-height:1.45;">仅本地记录你的手动反馈，不请求任何第三方探测接口；内嵌路由与推荐评分会即时避让或优先调度，到恢复时间后自动复原。</div>
+      <label class="field"><span>实时额度状态</span>
+        <select id="q-status">
+          <option value="normal">正常（默认权重）</option>
+          <option value="ample">充裕（优先调度）</option>
+          <option value="tight">紧张（降权避让）</option>
+          <option value="exhausted">耗尽（自动避让）</option>
+        </select>
+      </label>
+      <label class="field"><span>预计恢复时间（可选）</span>
+        <select id="q-recover-preset">
+          <option value="">不设自动恢复时间</option>
+          <option value="30">30 分钟后自动复原</option>
+          <option value="60">1 小时后自动复原</option>
+          <option value="120">2 小时后自动复原</option>
+          <option value="360">6 小时后自动复原</option>
+          <option value="1440">24 小时后自动复原</option>
+          <option value="custom">自定义日期时间…</option>
+        </select>
+      </label>
+      <label class="field" id="q-recover-custom-row" style="display:none;"><span>自定义恢复时间</span>
+        <input type="datetime-local" id="q-recover-at">
+      </label>
+      <label class="field"><span>备注（可选）</span>
+        <input id="q-note" maxlength="96" placeholder="例如：Pro 5小时窗口已用尽">
+      </label>
+      <div id="quota-modal-msg" style="font-size:11.5px;color:var(--status-error);min-height:15px;"></div>
+      <div style="display:flex;justify-content:space-between;gap:8px;">
+        <button type="button" class="btn btn-xs" id="btn-reset-quota">复原为正常</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" class="btn btn-xs" id="btn-cancel-quota">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-save-quota">保存并即时生效</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Folder / HTML File Picker Modal (Browser fallback when outside macOS NSOpenPanel host) -->
   <div class="modal-bg" id="folder-modal" role="dialog" aria-modal="true">
     <div class="modal">
@@ -2572,23 +2987,159 @@
     </div>
   </div>
 
-  <!-- File Preview Modal (Click any file in File Tree to inspect safely inside workspace) -->
+  <!-- File Preview Modal (Click any file in File Tree to inspect, edit, or annotate safely inside workspace) -->
   <div class="modal-bg" id="file-preview-modal" role="dialog" aria-modal="true" aria-label="文件浏览窗口">
-    <div class="file-modal" id="file-preview-dialog">
+    <div class="file-modal" id="file-preview-dialog" data-file-kind="text" data-view-mode="preview">
       <div class="file-modal-head">
-        <span class="file-modal-title" id="fp-title">📄 文件预览</span>
-        <span class="file-modal-path" id="fp-path">—</span>
-        <span class="file-modal-meta" id="fp-meta"></span>
-        <div style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-xs" id="fp-toggle-html" style="display:none;">渲染预览</button>
-          <button type="button" class="btn btn-xs" id="fp-toggle-wrap">换行：关</button>
-          <button type="button" class="btn btn-xs" id="fp-ref-chat"># 引用到对话</button>
-          <button type="button" class="btn btn-xs" id="fp-copy">复制内容</button>
-          <button type="button" class="btn btn-xs" id="fp-maximize" title="最大化 / 还原窗口">⤢</button>
-          <button type="button" class="btn btn-xs" id="fp-close" title="关闭预览 (Esc)">✕</button>
+        <div class="fp-head-left">
+          <span class="file-modal-title" id="fp-title">📄 文件预览</span>
+          <span class="file-modal-path" id="fp-path">—</span>
+          <span class="file-modal-meta" id="fp-meta"></span>
+        </div>
+        <div class="fp-mode-tabs" id="fp-mode-tabs" role="tablist" aria-label="文件查看模式">
+          <button type="button" class="btn btn-xs fp-mode-btn active" id="fp-tab-preview" role="tab" aria-selected="true">预览</button>
+          <button type="button" class="btn btn-xs fp-mode-btn" id="fp-tab-edit" role="tab" aria-selected="false">编辑</button>
+          <button type="button" class="btn btn-xs fp-mode-btn" id="fp-tab-annotate" role="tab" aria-selected="false"><span id="fp-tab-annotate-label">批注</span> <span class="fp-ann-pill fp-text-only" id="fp-ann-count">0</span></button>
+        </div>
+        <div class="fp-head-actions">
+          <span class="fp-head-sep" aria-hidden="true"></span>
+          <button type="button" class="btn btn-ghost btn-xs" id="fp-toggle-img-annot" style="display:none;">标注 / 修图</button>
+          <button type="button" class="btn btn-ghost btn-xs fp-text-only hidden" id="fp-toggle-html" title="切换 HTML 沙箱渲染预览 / 源码"><span aria-hidden="true">🌐</span><span class="fp-btn-label" id="fp-html-label">渲染预览</span></button>
+          <button type="button" class="btn btn-ghost btn-xs fp-text-only" id="fp-toggle-wrap" title="切换自动换行"><span aria-hidden="true">↩</span><span class="fp-btn-label" id="fp-wrap-label">换行：关</span></button>
+          <button type="button" class="btn btn-ghost btn-xs" id="fp-ref-chat" title="引用当前文件到对话"><span aria-hidden="true">#</span><span class="fp-btn-label">引用到对话</span></button>
+          <button type="button" class="btn btn-ghost btn-xs fp-text-only" id="fp-copy" title="复制文件内容"><span aria-hidden="true">⧉</span><span class="fp-btn-label">复制内容</span></button>
+          <span class="fp-head-sep" aria-hidden="true"></span>
+          <button type="button" class="btn btn-ghost btn-icon" id="fp-maximize" title="最大化 / 还原窗口" aria-label="最大化或还原窗口">⤢</button>
+          <button type="button" class="btn btn-ghost btn-icon" id="fp-close" title="关闭预览 (Esc)" aria-label="关闭文件预览">✕</button>
         </div>
       </div>
-      <div class="file-modal-body" id="fp-body"></div>
+      <div class="fp-sel-bar hidden" id="fp-sel-bar">
+        <span id="fp-sel-info">已选中文本</span>
+        <div class="fp-sel-actions">
+          <button type="button" class="btn btn-xs btn-primary" id="fp-sel-add">＋ 添加选区批注</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="fp-sel-dismiss" title="关闭提示">✕</button>
+        </div>
+      </div>
+      <div class="fp-workspace" id="fp-workspace">
+        <div class="file-modal-body" id="fp-body"></div>
+        <div class="fe-pane hidden" id="fe-pane">
+          <div class="fe-bar" id="fe-bar">
+            <button type="button" class="btn btn-xs btn-primary" id="fe-save" title="原子保存 (⌘S / Ctrl+S)">保存 ⌘S</button>
+            <button type="button" class="btn btn-xs" id="fe-save-as">另存新版本</button>
+            <button type="button" class="btn btn-xs" id="fe-find-toggle" title="查找与替换 (⌘F / Ctrl+F)">查找/替换</button>
+            <button type="button" class="btn btn-xs hidden" id="fe-md-toggle" title="切换 Markdown 分屏实时预览">分屏预览</button>
+            <span class="fe-dirty" id="fe-dirty"></span>
+            <span class="fe-stats" id="fe-stats"></span>
+          </div>
+          <div class="fe-find-bar hidden" id="fe-find-bar">
+            <input type="text" class="fe-input" id="fe-find-input" placeholder="查找内容…" aria-label="查找内容">
+            <input type="text" class="fe-input" id="fe-replace-input" placeholder="替换为…" aria-label="替换内容">
+            <span class="fe-find-count" id="fe-find-count">0/0</span>
+            <button type="button" class="btn btn-xs" id="fe-find-next">下一个</button>
+            <button type="button" class="btn btn-xs" id="fe-replace-one">替换</button>
+            <button type="button" class="btn btn-xs" id="fe-replace-all">全部替换</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="fe-find-close" title="关闭查找">✕</button>
+          </div>
+          <div class="fe-conflict hidden" id="fe-conflict">
+            <div class="fe-conflict-head">
+              <strong>⚠️ 检测到并发修改冲突（磁盘内容已更新）</strong>
+              <div class="fe-conflict-actions">
+                <button type="button" class="btn btn-xs" id="fe-conflict-reload">载入磁盘最新</button>
+                <button type="button" class="btn btn-xs btn-primary" id="fe-conflict-saveas">另存为新版本</button>
+              </div>
+            </div>
+            <div class="fe-conflict-diff" id="fe-conflict-diff"></div>
+          </div>
+          <div class="fe-stage" id="fe-stage">
+            <div class="fe-editor-wrap">
+              <pre class="fe-gutter" id="fe-gutter" aria-hidden="true">1</pre>
+              <textarea class="fe-textarea" id="fe-textarea" spellcheck="false" aria-label="文本与代码编辑器"></textarea>
+            </div>
+            <div class="fe-md-preview hidden" id="fe-md-preview" aria-label="Markdown 实时预览"></div>
+          </div>
+        </div>
+        <aside class="fe-ann-pane hidden" id="fe-ann-pane" aria-label="文件批注面板">
+          <div class="fe-ann-form">
+            <div class="fe-ann-quote-row">
+              <span class="fe-ann-quote" id="fe-ann-quote">框选正文后点击捕获，或直接添加整篇批注</span>
+              <button type="button" class="btn btn-xs" id="fe-ann-capture">捕获选区</button>
+            </div>
+            <div class="fe-ann-meta-row">
+              <select class="pill-select" id="fe-ann-kind" aria-label="批注类型">
+                <option value="comment">批注</option>
+                <option value="todo">待修改</option>
+                <option value="highlight">重点摘录</option>
+                <option value="ai_suggestion">AI 建议</option>
+              </select>
+              <input type="text" class="fe-input" id="fe-ann-tags" placeholder="标签（逗号分隔，如 润色,核实）" aria-label="批注标签">
+            </div>
+            <div class="fe-tag-presets" id="fe-tag-presets">
+              <button type="button" class="btn btn-xs" data-ann-tag="润色">+润色</button>
+              <button type="button" class="btn btn-xs" data-ann-tag="改写">+改写</button>
+              <button type="button" class="btn btn-xs" data-ann-tag="核实">+核实</button>
+              <button type="button" class="btn btn-xs" data-ann-tag="待确认">+待确认</button>
+            </div>
+            <textarea class="fe-ann-body" id="fe-ann-body" rows="3" placeholder="输入批注说明或修改建议…"></textarea>
+            <div class="fe-ann-submit-row">
+              <select class="pill-select" id="fe-ann-filter" aria-label="筛选批注状态">
+                <option value="all">全部批注</option>
+                <option value="open">未处理</option>
+                <option value="resolved">已处理</option>
+              </select>
+              <button type="button" class="btn btn-xs btn-primary" id="fe-ann-submit">添加批注</button>
+            </div>
+          </div>
+          <div class="fe-ann-list" id="fe-ann-list"></div>
+        </aside>
+        <div class="ia-pane hidden" id="ia-pane">
+          <div class="ia-bar" id="ia-toolbar">
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-pan" data-ia-tool="pan">抓手</button>
+            <button type="button" class="btn btn-xs ia-tool active" id="ia-tool-rect" data-ia-tool="rect">矩形</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-ellipse" data-ia-tool="ellipse">椭圆</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-arrow" data-ia-tool="arrow">箭头</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-brush" data-ia-tool="brush">画笔</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-pin" data-ia-tool="pin">图钉①②③</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-crop" data-ia-tool="crop">裁剪</button>
+            <button type="button" class="btn btn-xs ia-tool" id="ia-tool-mask" data-ia-tool="mask">局部Mask</button>
+            <span class="ia-sep" aria-hidden="true"></span>
+            <input type="color" id="ia-color" value="#ef4444" title="批注颜色" style="width:24px;height:24px;padding:0;border:0;background:none;cursor:pointer;">
+            <input type="range" id="ia-size" min="2" max="48" value="4" title="线宽 / Mask 笔刷大小" style="width:64px;accent-color:var(--accent);">
+            <span class="ia-sep" aria-hidden="true"></span>
+            <button type="button" class="btn btn-xs" id="ia-rotate" title="顺时针旋转 90°">旋转90°</button>
+            <button type="button" class="btn btn-xs" id="ia-crop-apply">应用裁剪</button>
+            <button type="button" class="btn btn-xs" id="ia-zoom-out">－</button>
+            <span id="ia-zoom-label" style="font-size:11px;min-width:36px;text-align:center;font-variant-numeric:tabular-nums;">100%</span>
+            <button type="button" class="btn btn-xs" id="ia-zoom-in">＋</button>
+            <button type="button" class="btn btn-xs" id="ia-zoom-reset">重置</button>
+            <button type="button" class="btn btn-xs" id="ia-undo">撤销</button>
+            <button type="button" class="btn btn-xs" id="ia-clear">清空</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="ia-toggle-side" title="收起 / 展开图钉侧栏">图钉栏</button>
+            <button type="button" class="btn btn-xs btn-primary" id="ia-export" style="margin-left:auto;">导出合成图 + Mask + JSON</button>
+          </div>
+          <div class="ia-main">
+            <div class="ia-viewport" id="ia-viewport">
+              <canvas class="ia-canvas" id="ia-canvas"></canvas>
+            </div>
+            <aside class="ia-side" id="ia-side">
+              <div class="ia-side-head">
+                <strong>序号图钉意见（原图留底）</strong>
+                <button type="button" class="btn btn-ghost btn-xs" id="ia-side-close" title="收起图钉侧栏" aria-label="收起图钉侧栏">✕</button>
+              </div>
+              <div id="ia-pin-list"></div>
+              <div class="ia-export-box" id="ia-export-box">点击「导出合成图 + Mask + JSON」将在不覆盖原图的前提下生成产物。</div>
+            </aside>
+          </div>
+        </div>
+      </div>
+      <div class="fp-handoff-bar" id="fp-handoff-bar" aria-label="多模态交接一键输出快捷条">
+        <select class="pill-select" id="fp-handoff-member" aria-label="选择目标外部 AI">
+          <option value="">选择 @AI 成员</option>
+        </select>
+        <input type="text" class="fp-handoff-note" id="fp-handoff-note" placeholder="补充交接要求（自动打包原文/Diff/批注）…" aria-label="多模态交接要求">
+        <button type="button" class="btn btn-xs btn-primary" id="fp-handoff-send">一键发给 @AI</button>
+        <button type="button" class="btn btn-xs fp-image-only" id="fp-handoff-task">孵化为图文任务</button>
+        <button type="button" class="btn btn-xs" id="fp-handoff-copy">打包并复制</button>
+      </div>
     </div>
   </div>
 
@@ -2640,6 +3191,58 @@
         </div>
         <div class="settings-body">
           <div class="settings-pane" id="settings-pane-appearance">
+            <div class="settings-section" id="settings-layout-section">
+              <div class="settings-section-head">
+                <span class="settings-section-title">界面布局</span>
+                <button type="button" class="btn btn-xs" id="btn-reset-layout" title="一键重置所有划分区块尺寸与展开状态">重置布局</button>
+              </div>
+              <p class="settings-section-desc">一键恢复左侧栏、右侧面板与 AI 通道栏的显隐，以及底部面板、输入区和各区块的划分尺寸与展开状态（收起或调整窗口布局后可在此恢复）。</p>
+            </div>
+            <div class="settings-section" id="settings-profile-section">
+              <div class="settings-section-head">
+                <span class="settings-section-title">工作模式（开发者 / 创作者）</span>
+                <button type="button" class="btn btn-xs" id="btn-reopen-profile-guide">重新查看引导</button>
+              </div>
+              <p class="settings-section-desc">开发者模式展示完整 Git/Worktree、终端与代码实证；创作者模式隐藏工程术语噪音，聚焦文档与素材文件树，并将智能助手切换为白话协作语气。</p>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-title">全局默认工作模式</span>
+                  <span class="settings-row-sub">未单独覆写的工程默认继承此模式</span>
+                </div>
+                <select class="pill-select" id="settings-workspace-profile" aria-label="全局默认工作模式">
+                  <option value="developer">开发者模式（完整 Git / Worktree / 终端）</option>
+                  <option value="creator">创作者模式（去工程术语 / 聚焦素材 / 白话助手）</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-title">当前工程模式覆写</span>
+                  <span class="settings-row-sub" id="settings-project-profile-hint">可为当前工程单独指定模式，不影响其他工程</span>
+                </div>
+                <select class="pill-select" id="settings-project-profile" aria-label="当前工程模式覆写">
+                  <option value="inherit">跟随全局默认</option>
+                  <option value="developer">仅当前工程：开发者模式</option>
+                  <option value="creator">仅当前工程：创作者模式</option>
+                </select>
+              </div>
+            </div>
+            <div class="settings-section" id="settings-onboarding-section">
+              <div class="settings-section-head">
+                <span class="settings-section-title">新手引导与功能重温</span>
+                <span class="ps-onboard-settings-badge" id="settings-onboarding-status" role="status" aria-live="polite">实况进度检测中…</span>
+              </div>
+              <p class="settings-section-desc">随时重开完整 4 步交互向导、按模块分步重温，或重置引导进度重新体验。</p>
+              <div class="ps-onboard-settings-actions">
+                <button type="button" class="btn btn-xs btn-primary" id="btn-onboarding-reopen-all">重新开启新手引导（完整 4 步）</button>
+                <button type="button" class="btn btn-xs" id="btn-onboarding-reset">重置引导进度</button>
+              </div>
+              <div class="ps-onboard-revisit-grid" aria-label="从指定步骤重温新手引导">
+                <button type="button" class="btn btn-xs" data-onboard-revisit="import_project">1. 导入工程</button>
+                <button type="button" class="btn btn-xs" data-onboard-revisit="configure_channels">2. 通道配置</button>
+                <button type="button" class="btn btn-xs" data-onboard-revisit="seed_tree_import">3. 外部模型建树导入</button>
+                <button type="button" class="btn btn-xs" data-onboard-revisit="dispatch_agent">4. Agent 派工</button>
+              </div>
+            </div>
             <div class="settings-section">
               <div class="settings-section-head">
                 <span class="settings-section-title">自定义外观</span>
@@ -2811,7 +3414,11 @@
                 </div>
               </div>
               <div class="ledger-pricing-tools">
-                <input type="search" class="ledger-search-input" id="ledger-pricing-search" placeholder="搜索模型名（如 deepseek / gemini / gpt）" aria-label="搜索模型单价">
+                <label class="ledger-pricing-check" title="选择日期后仅重算该日期及之后的账单，更早日期保留原单价；留空则重算全部历史。切换主力模型调价时推荐使用。">
+                  <span>重算起始日期</span>
+                  <input type="date" class="pill-select" id="ledger-pricing-effective-from" aria-label="重算起始日期">
+                </label>
+                <input type="search" class="ledger-search-input" id="ledger-pricing-search" placeholder="搜索模型名（如 deepseek / gemini / k3d2）" aria-label="搜索模型单价">
                 <label class="ledger-pricing-check">
                   <input type="checkbox" id="ledger-pricing-custom-only">
                   <span>仅看自定义</span>
@@ -2872,7 +3479,40 @@
                   <option value="enter">Enter 发送（Shift+Enter 换行）</option>
                 </select>
               </div>
-              <div id="settings-shortcuts-list" style="display:flex;flex-direction:column;gap:7px;"></div>
+              <div id="settings-shortcuts-list" style="display:flex;flex-direction:column;gap:7px;">
+                <div class="settings-row" data-shortcut="globalRefresh" data-combo="Mod+Shift+R">
+                  <div class="settings-row-info"><span class="settings-row-title">全局刷新</span><span class="settings-row-sub">同步全通道协议握手、GUI 桥接状态与任务树</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="openSettings" data-combo="Mod+Comma">
+                  <div class="settings-row-info"><span class="settings-row-title">打开设置窗口</span><span class="settings-row-sub">管理外观、AI 客户端、快捷键与审批权限</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="focusInput" data-combo="Mod+K">
+                  <div class="settings-row-info"><span class="settings-row-title">聚焦对话输入框</span><span class="settings-row-sub">快速展开并聚焦底部指令输入框</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="toggleSidebar" data-combo="Mod+B">
+                  <div class="settings-row-info"><span class="settings-row-title">切换左侧任务/文件栏</span><span class="settings-row-sub">显示或折叠左侧任务树与文件树</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="toggleInspector" data-combo="Mod+I">
+                  <div class="settings-row-info"><span class="settings-row-title">切换右侧审批与助手栏</span><span class="settings-row-sub">显示或折叠审批中心与本机助手</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="toggleApprovalPolicy" data-combo="Mod+Shift+A">
+                  <div class="settings-row-info"><span class="settings-row-title">切换审批权限模式</span><span class="settings-row-sub">在「需要审批」与「直接信任」之间快速切换</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="quickNewTask" data-combo="Mod+Shift+N">
+                  <div class="settings-row-info"><span class="settings-row-title">快速新建草稿任务</span><span class="settings-row-sub">在输入框填入 @新功能 并聚焦</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+                <div class="settings-row" data-shortcut="openInspiration">
+                  <div class="settings-row-info"><span class="settings-row-title">打开灵感记录</span><span class="settings-row-sub">与桌面全局热键同步，速记时带入剪贴板文本（字母或数字组合键）</span></div>
+                  <button type="button" class="btn btn-xs shortcut-key-btn"></button>
+                </div>
+              </div>
             </div>
           </div>
           <div class="settings-pane hidden" id="settings-pane-permissions">
@@ -2883,7 +3523,7 @@
                 <span class="policy-label">审批模式</span>
                 <div class="policy-seg" role="radiogroup" aria-label="审批权限模式">
                   <button type="button" class="policy-btn" data-approval-policy="require_approval" role="radio" aria-checked="true" title="AI 完成工作或请求权限时需你审批通过">需要审批</button>
-                  <button type="button" class="policy-btn" data-approval-policy="direct_trust" role="radio" aria-checked="false" title="免人工审批，直接通过返回成果并标为 ✅">直接信任</button>
+                  <button type="button" class="policy-btn" data-approval-policy="direct_trust" role="radio" aria-checked="false" title="持续生效：允许被派工 AI 自行测试，通过后自动合并并标为 ✅ 完成">直接信任</button>
                 </div>
               </div>
             </div>
@@ -3227,6 +3867,179 @@
     </div>
   </div>
 
+  <template id="task-check-template"><span class="task-check" aria-hidden="true"><svg viewBox="0 0 16 16"><circle class="tc-ring" cx="8" cy="8" r="6.25"/><path class="tc-tick" d="M5.1 8.15L7.1 10.15L11.05 5.95"/></svg></span></template>
+  <template id="brand-kimi"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.5" stroke="#75baff" stroke-width="1.8"/><path d="M9 7.5v9M15.2 7.5L10.3 12l5.2 4.5" stroke="#edf5f7" stroke-width="2" stroke-linecap="round"/></svg></template>
+  <template id="brand-openai"><svg viewBox="0 0 24 24" fill="none"><polygon points="12,3 19.5,7.3 19.5,16.7 12,21 4.5,16.7 4.5,7.3" stroke="#71e4bd" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#71e4bd"/></svg></template>
+  <template id="brand-chatgpt"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.8" stroke="#71e4bd" stroke-width="1.8"/><path d="M8.5 12c0-2 1.6-3.5 3.5-3.5s3.5 1.5 3.5 3.5-1.6 3.5-3.5 3.5" stroke="#edf5f7" stroke-width="1.8" stroke-linecap="round"/></svg></template>
+  <template id="brand-claude"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2v17.6M3.2 12h17.6M5.8 5.8l12.4 12.4M18.2 5.8L5.8 18.2" stroke="#ffd27d" stroke-width="1.9" stroke-linecap="round"/></svg></template>
+  <template id="brand-deepseek"><svg viewBox="0 0 24 24" fill="none"><path d="M4.5 14.2c1.2-4.6 5.4-7.4 10-6.8 2.8.4 4.8 2.2 5.4 4.7-2.2 1.2-3.9 2.9-5.8 4-3 1.7-6.8 1.5-9.6-1.9z" stroke="#75baff" stroke-width="1.8" fill="rgba(117,186,255,0.2)"/></svg></template>
+  <template id="brand-gemini"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3c1.2 5.2 3.8 7.8 9 9-5.2 1.2-7.8 3.8-9 9-1.2-5.2-3.8-7.8-9-9 5.2-1.2 7.8-3.8 9-9z" stroke="#75baff" stroke-width="1.8" fill="rgba(117,186,255,0.22)"/></svg></template>
+  <template id="brand-antigravity"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5L19.2 19h-3.6l-3.6-8.2L8.4 19H4.8L12 3.5z" stroke="#71e4bd" stroke-width="1.7" fill="rgba(113,228,189,0.18)" stroke-linejoin="round"/><ellipse cx="12" cy="14.5" rx="8.2" ry="2.6" stroke="#bda3ff" stroke-width="1.5" transform="rotate(-14 12 14.5)"/></svg></template>
+  <template id="brand-cursor"><svg viewBox="0 0 24 24" fill="none"><path d="M5 4l14 6.5-6.2 2.3L10.5 19 5 4z" stroke="#71e4bd" stroke-width="1.8" fill="rgba(113,228,189,0.2)"/></svg></template>
+  <template id="brand-custom"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="5" stroke="#9eb3bf" stroke-width="1.8"/><path d="M9 12h6M12 9v6" stroke="#71e4bd" stroke-width="1.8" stroke-linecap="round"/></svg></template>
+  <section id="terminal-drawer" hidden aria-label="工程终端">
+    <header title="拖动移动窗口 · 双击扩大或还原">
+      <div class="term-heading">
+        <span class="term-app-icon" aria-hidden="true">&gt;_</span>
+        <div class="term-heading-copy"><strong>工程终端</strong><small>本机命令与任务验收</small></div>
+      </div>
+      <select id="term-target" aria-label="执行目录与任务"></select>
+      <div class="term-window-actions" role="group" aria-label="终端窗口操作">
+        <button type="button" class="btn btn-ghost btn-xs" id="term-open" title="在系统终端中打开所选目录">系统终端 ↗</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="term-clear">清屏</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="term-expand" aria-label="切换终端大窗" aria-pressed="false" title="扩大 / 还原终端窗口（双击标题栏也可切换）">⤢</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="term-close" aria-label="收起终端" title="收起终端 (Esc)">⌄</button>
+      </div>
+    </header>
+    <div id="term-path"></div>
+    <div class="term-row">
+      <select id="term-verify" aria-label="任务验收命令"></select>
+      <button type="button" class="btn btn-xs" id="term-replay">复跑验收</button>
+      <button type="button" class="btn btn-xs" id="term-diagnose" disabled>本机助手诊断</button>
+    </div>
+    <pre id="term-log" role="log" tabindex="0"></pre>
+    <form id="term-form">
+      <span class="term-prompt" aria-hidden="true">$</span>
+      <input id="term-command" aria-label="终端命令" required autocomplete="off" spellcheck="false" maxlength="8192" placeholder="输入单条命令，Enter 运行 · 每次从所选目录开始">
+      <button class="btn btn-primary btn-xs" id="term-run">运行</button>
+      <button class="btn btn-xs" id="term-stop" type="button" hidden>停止</button>
+    </form>
+    <div id="term-warning" role="alert" hidden>
+      此命令可能修改文件或系统。请核对目录和完整命令，仅执行可信内容。
+      <pre id="term-preview"></pre>
+      <button type="button" class="btn btn-xs" id="term-cancel">取消</button>
+      <button type="button" class="btn btn-xs" id="term-confirm">确认执行</button>
+    </div>
+    <span class="term-resize" data-term-resize="n" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="s" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="w" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="e" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="nw" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="ne" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="sw" aria-hidden="true"></span>
+    <span class="term-resize" data-term-resize="se" aria-hidden="true"></span>
+  </section>
+  <template id="tree-dispatch-template">
+    <dialog class="tree-modal-card" aria-labelledby="tree-dispatch-title">
+      <h3 id="tree-dispatch-title" class="tree-modal-title"></h3>
+      <fieldset>
+        <label class="tree-modal-field">执行成员<select class="tree-modal-select" autofocus></select></label>
+        <div class="tree-modal-radio-group">
+          <label class="tree-modal-radio"><input type="radio" name="tree-dispatch-scope" value="subtree" checked>按依赖顺序逐个执行子任务</label>
+          <label class="tree-modal-radio"><input type="radio" name="tree-dispatch-scope" value="single">仅派发父任务</label>
+        </div>
+        <div class="tree-subtree-options">
+          <div class="tree-modal-radio-group">
+            <label class="tree-modal-radio"><input type="radio" name="tree-approval-mode" value="auto" checked>自动核验，通过测试、范围和密钥检查后继续下一项</label>
+            <label class="tree-modal-radio"><input type="radio" name="tree-approval-mode" value="manual">逐项审核，等你验收合并后继续</label>
+            <label class="tree-modal-radio"><input type="checkbox" checked>包含草稿，轮到时自动转为就绪</label>
+          </div>
+          <div class="tree-preview-head" aria-live="polite"></div>
+          <ul class="tree-preview-list"></ul>
+          <details class="tree-preview-skip"><summary></summary><div></div></details>
+        </div>
+      </fieldset>
+      <div class="tree-modal-actions">
+        <span class="tree-modal-error" role="alert"></span>
+        <button type="button" class="btn btn-xs">取消</button>
+        <button type="button" class="btn btn-xs btn-primary">确认开始</button>
+      </div>
+    </dialog>
+  </template>
+  <dialog class="dp" id="dp-designer" aria-labelledby="dp-title" aria-describedby="dp-help">
+    <header class="dp-line">
+      <h2 id="dp-title">派工排队设计</h2>
+      <span class="dp-mode"></span>
+      <button type="button" class="btn btn-ghost dp-close" aria-label="关闭派工排队设计">✕</button>
+    </header>
+    <div class="dp-line dp-tools">
+      <span id="dp-help">每条泳道独立派工，合并后接力。点选任一棒查看下游，拖动或用箭头调序。</span>
+      <button type="button" class="btn btn-xs dp-add">＋ 新增泳道</button>
+    </div>
+    <div class="dp-canvas" aria-label="泳道设计区"></div>
+    <footer class="dp-line">
+      <span class="dp-error" role="status"></span>
+      <button type="button" class="btn dp-save">仅保存</button>
+      <button type="button" class="btn btn-primary dp-start">保存并启动</button>
+    </footer>
+  </dialog>
+  <template id="dp-lane">
+    <section class="dp-lane">
+      <div class="dp-line">
+        <input type="text" maxlength="48" aria-label="泳道名称" placeholder="泳道名称">
+        <button type="button" class="btn btn-ghost btn-xs dp-remove">移除泳道</button>
+      </div>
+      <label>派工对象<select class="dp-member"><option value="">选择成员</option></select></label>
+      <ol></ol>
+      <select class="dp-picker"></select>
+      <div class="dp-next" aria-live="polite"></div>
+    </section>
+  </template>
+
+  <dialog class="assistant-dialog" id="profile-view" aria-labelledby="profile-title">
+    <header><strong id="profile-title">我的行为画像</strong><span>本机 · 全局</span></header>
+    <p>调整助手的表达深度。偏向 Vibe 看进度，偏向 Pro 看文件、改动和验证明细。</p>
+    <label class="depth-range">Vibe<input id="view-depth" type="range" min="0" max="1" step="0.01" aria-label="技术深度">Pro</label>
+    <strong id="view-mode" aria-live="polite"></strong>
+    <output id="profile-stats"></output>
+    <footer><form method="dialog"><button class="btn">取消</button></form><button class="btn btn-primary" id="save-depth">保存视角</button></footer>
+  </dialog>
+  <dialog class="assistant-dialog" id="plan-view" aria-labelledby="plan-title">
+    <header><strong id="plan-title">选择 GUI 订阅方案</strong></header>
+    <p>请选择当前订阅，帮助助手估算相对性价比。费用分越低越省，额度分越高越充裕。按 Esc 可稍后在审批中心处理。</p>
+    <div id="plan-options"></div>
+  </dialog>
+  <div class="modal-bg" id="profile-onboard-modal" role="dialog" aria-modal="true" aria-label="选择 ProjectShow 工作模式">
+    <div class="modal" style="max-width:560px;padding:20px;">
+      <h3 style="margin:0 0 6px;">欢迎使用 ProjectShow · 请选择默认工作模式</h3>
+      <p style="margin:0;font-size:12.5px;color:var(--muted);">两种模式共享完整多 AI 编排能力，随时可在「设置 → 外观」切换或为单个工程单独覆写。</p>
+      <div class="profile-onboard-grid">
+        <button type="button" class="profile-choice-card" id="btn-onboard-developer" data-pick-profile="developer">
+          <strong>👨‍💻 开发者模式</strong>
+          <span>完整显示 Git 分支与 Diff、隔离 Worktree、工程终端及技术实证审核，智能助手采用专业工程语气。</span>
+        </button>
+        <button type="button" class="profile-choice-card" id="btn-onboard-creator" data-pick-profile="creator">
+          <strong>✨ 创作者模式</strong>
+          <span>隐藏 Git/Worktree 术语与构建锁文件噪音，聚焦文稿、素材与灵感目录，智能助手默认白话协作语气。</span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <div class="ps-onboard-spotlight" id="ps-onboard-spotlight" aria-hidden="true" hidden></div>
+  <aside class="ps-onboard-card" id="ps-onboard-card" role="dialog" aria-modal="false" aria-labelledby="ps-onboard-title" hidden>
+    <div class="ps-onboard-head">
+      <div class="ps-onboard-kicker">
+        <span id="ps-onboard-kicker">新手引导 · 第 1/4 步</span>
+        <span class="ps-onboard-progress-pill" id="ps-onboard-prog">实况已完成 0/4</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" id="ps-onboard-close" data-onboard-close="1" aria-label="暂收新手引导" title="暂收引导 (Esc)，后续可在设置中重新打开">✕</button>
+    </div>
+    <div class="ps-onboard-bar"><div class="ps-onboard-bar-fill" id="ps-onboard-bar-fill"></div></div>
+    <div class="ps-onboard-steps" id="ps-onboard-steps" role="tablist" aria-label="新手引导步骤">
+      <button type="button" class="ps-onboard-step-dot" role="tab" data-onboard-step="import_project" aria-selected="true">1 工程</button>
+      <button type="button" class="ps-onboard-step-dot" role="tab" data-onboard-step="configure_channels" aria-selected="false">2 通道</button>
+      <button type="button" class="ps-onboard-step-dot" role="tab" data-onboard-step="seed_tree_import" aria-selected="false">3 任务树</button>
+      <button type="button" class="ps-onboard-step-dot" role="tab" data-onboard-step="dispatch_agent" aria-selected="false">4 派工</button>
+    </div>
+    <div class="ps-onboard-body">
+      <div class="ps-onboard-title-row">
+        <h3 class="ps-onboard-title" id="ps-onboard-title"></h3>
+        <span class="ps-onboard-state" id="ps-onboard-state">待完成</span>
+      </div>
+      <p class="ps-onboard-desc" id="ps-onboard-desc"></p>
+      <p class="ps-onboard-hint" id="ps-onboard-hint"></p>
+      <div class="ps-onboard-target-miss" id="ps-onboard-miss" hidden></div>
+      <button type="button" class="btn btn-xs btn-primary" id="ps-onboard-action" data-onboard-action="1" hidden>聚焦高亮区</button>
+    </div>
+    <div class="ps-onboard-foot">
+      <button type="button" class="btn btn-ghost btn-xs" id="ps-onboard-skip-all" data-onboard-skip-all="1">跳过全部引导</button>
+      <div class="ps-onboard-nav">
+        <button type="button" class="btn btn-xs" id="ps-onboard-prev" data-onboard-prev="1">上一步</button>
+        <button type="button" class="btn btn-xs" id="ps-onboard-skip-step" data-onboard-skip-step="1">跳过本步</button>
+        <button type="button" class="btn btn-xs btn-primary" id="ps-onboard-next" data-onboard-next="1">下一步</button>
+      </div>
+    </div>
+  </aside>
   <script src="/web/console/main.js"></script>
 </body>
 </html>

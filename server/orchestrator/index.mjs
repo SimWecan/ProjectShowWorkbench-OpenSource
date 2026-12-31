@@ -7,63 +7,125 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createStorage } from "./storage.mjs";
+import { createDispatchPipeline } from "./dispatch-pipeline.mjs";
 import {
+  listDirectDependents,
   validateTaskGraph,
   computeTreeProgress,
   unlockSatisfiedTasks,
   computeNewlyUnlockedTasks,
 } from "./graph.mjs";
-import { createStateMachine, VALID_STATUSES } from "./state-machine.mjs";
+import {
+  activeRun as currentRun, canUseQuorum, createStateMachine, isCrazyBranch, lockRunMode,
+  VALID_STATUSES,
+} from "./state-machine.mjs";
 import { createSecretVault } from "./secret-vault.mjs";
 import { createMemberRegistry } from "./members.mjs";
 import { createInteractionBroker } from "./interaction-broker.mjs";
 import { createCommandRouter } from "./router.mjs";
 import { createCommandRunRegistry } from "./command-runs.mjs";
 import { runMemberHandshake } from "./handshake.mjs";
-import { scanProjectFileTree, readProjectFile, readProjectFileRaw } from "./file-tree.mjs";
+import {
+  scanProjectFileTree,
+  readProjectFile,
+  readProjectFileRaw,
+  readProjectFileForEdit,
+  writeProjectFileAtomic,
+  saveProjectFileAsNewVersion,
+  createFileRevisionSnapshot,
+  listFileRevisions,
+  readFileRevision,
+  restoreFileRevision,
+} from "./file-tree.mjs";
+import {
+  listAnnotations,
+  createAnnotation,
+  updateAnnotation,
+  deleteAnnotation,
+} from "./annotations.mjs";
+import {
+  createCreativeSandbox,
+  createCreativeCheckpoint,
+  collectCreativeDiffAndScope,
+  buildCreativeFileDiff,
+  applyCreativeSandboxToWorkspace,
+  cleanupCreativeSandbox,
+  isCreativeSandbox,
+} from "./creative-workspace.mjs";
+import { buildHandoffBundle, listHandoffBundles, readHandoffBundle } from "./handoff-bundle.mjs";
 import {
   assertPathInsideWorkspace,
   buildWorkspacePrompt,
+  taskScoring,
   parseProjectTreeOutput,
   writeProjectTreeHtmlFile,
 } from "./project-tree.mjs";
+import { createModelKnowledgeStore } from "../secretary/model-knowledge.mjs";
 import { sendApiChat } from "./adapters/api-client.mjs";
 import { sendCliChat } from "./adapters/cli-chat.mjs";
 import {
   pushToGuiClient,
+  evaluateGuiReplyCompletion,
+  waitWithGuiActivity,
   readLatestFromGuiClient,
+  pushToGuiSessionWindow,
+  readLatestFromGuiClientSession,
   probeGuiBridgePermission,
   openAccessibilitySettings,
   readSystemClipboard,
 } from "./adapters/gui-bridge.mjs";
-import { createCliRunner } from "./adapters/cli-runner.mjs";
+import { createGuiSessionScheduler } from "./gui-session-scheduler.mjs";
+
+const guiQueueToken = Symbol("gui_session_queue_dispatch");
+import { createCliRunner, isPidAlive } from "./adapters/cli-runner.mjs";
 import { scrubSecrets } from "../core/protocol.mjs";
 import { sanitizeAppearance } from "../../web/appearance.js";
 import { createTokenLedger, deriveWorkspaceMeta } from "../ledger/index.mjs";
 import { createTaskSupervisor, awaitingGuiReply, waitForGuiResult } from "../secretary/task-supervisor.mjs";
-import { createSecretaryEngine } from "../secretary/index.mjs";
+import { safetyViolation } from "../secretary/safety-guard.mjs";
+import { createSecretaryEngine, formatHandoffPromptBlock } from "../secretary/index.mjs";
+import { classifyChannelFault } from "../secretary/thrashing-fuse.mjs";
+import { createWorktreeSubmit } from "./worktree-submit.mjs";
+import { createCommitMonitor } from "./commit-monitor.mjs";
 import { reconcileOnStartup } from "./reconciler.mjs";
-import { createWorkspaceTelemetry } from "./telemetry.mjs";
+import { createWorkspaceTelemetry, createGuiActivityProbe } from "./telemetry.mjs";
 import { createInspirationStore } from "./inspirations.mjs";
 import {
-  createWorktree,
+  createWorktree, finishWorktree,
+  inspectTaskCommit,
   createCheckpoint,
   collectDiffAndScope,
+  collectFileStats,
   dryRunMergeRadar,
-  mergeTaskBranch,
+  getHeadCommit,
+  isGitRepository,
 } from "./worktree.mjs";
+import { createCheckoutCache, discardCheckout, largeCheckoutSize, largeCheckout } from "./checkout-cache.mjs";
 import {
   buildTaskReviewSnapshot,
   getTaskFileDiff as readTaskFileDiff,
+  buildProjectChangesSnapshot,
+  getProjectFileDiff as readProjectFileDiff,
   executeTaskVerifyCommands,
+  resolveTaskWorkContext,
+  applyCreativeApprovalFiles,
+  resolveCheckedAnnotations,
 } from "./review.mjs";
-import { createPrereviewProbe } from "./prereview-probe.mjs";
+import { createMergeTransactions } from "./merge-transaction.mjs";
+import { createMergeTools } from "./merge-tools.mjs";
+import { createPrereviewProbe, PREREVIEW_EVENT, scanWorktreeForSecrets } from "./prereview-probe.mjs";
+import { createSubtreeBatchRunner } from "./subtree-batch.mjs";
+import { buildPoolRebalance } from "../secretary/dispatch-engine.mjs";
 import { buildModelAffinity } from "./model-affinity.mjs";
 import {
   buildCommitDrafts,
   buildDailyDigest,
   normalizeDigestDate,
 } from "./delivery-drafts.mjs";
+import { createWorkspaceToolRegistry, WORKSPACE_TOOL_NAMES } from "./workspace-tools.mjs";
+import { createWorkspaceMemoryStore } from "./workspace-memory.mjs";
+import { createWarRoomBus } from "./war-room-bus.mjs";
+import { createCrazyScheduler } from "./crazy-scheduler.mjs";
 
 const ALLOWED_ICON_MIMES = {
   "image/png": "png",
@@ -80,6 +142,147 @@ function normalizeStringList(value) {
 }
 
 const CONTRACT_LIST_FIELDS = ["nonGoals", "allowedPaths", "forbiddenPaths", "contextFiles", "verifyCommands"];
+const VERIFICATION_POLICIES = new Set(["layered", "always_full"]);
+
+export const ONBOARDING_TOUR_VERSION = 1;
+export const ONBOARDING_TOUR_STATUSES = Object.freeze(["pending", "in_progress", "completed", "skipped"]);
+export const ONBOARDING_TOUR_STEPS = Object.freeze([
+  "import_project",
+  "configure_channels",
+  "seed_tree_import",
+  "dispatch_agent",
+]);
+const ONBOARDING_TOUR_STATUS_SET = new Set(ONBOARDING_TOUR_STATUSES);
+const ONBOARDING_TOUR_STEP_SET = new Set(ONBOARDING_TOUR_STEPS);
+const ONBOARDING_STEP_META = Object.freeze([
+  { id: "import_project", title: "导入首个本机工程" },
+  { id: "configure_channels", title: "配置 GUI / CLI / API 通道" },
+  { id: "seed_tree_import", title: "创建种子节点并导入任务树" },
+  { id: "dispatch_agent", title: "派发任务节点给 Agent 角色" },
+]);
+const ONBOARDING_CHANNEL_KINDS = new Set(["gui", "cli", "api"]);
+
+function normalizeIsoTimestamp(value) {
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return undefined;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+function normalizeOnboardingStep(value) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < ONBOARDING_TOUR_STEPS.length) {
+    return ONBOARDING_TOUR_STEPS[value];
+  }
+  if (typeof value === "string") {
+    const clean = value.trim();
+    if (ONBOARDING_TOUR_STEP_SET.has(clean)) return clean;
+  }
+  return null;
+}
+
+function defaultOnboardingTour() {
+  return {
+    version: ONBOARDING_TOUR_VERSION,
+    status: "pending",
+    currentStep: ONBOARDING_TOUR_STEPS[0],
+    completedSteps: [],
+    skippedAt: null,
+    completedAt: null,
+    updatedAt: null,
+  };
+}
+
+export function sanitizeOnboardingTour(input, base = null, { stampUpdatedAt = false, nowIso = new Date().toISOString() } = {}) {
+  const prevRaw = base && typeof base === "object" && !Array.isArray(base) ? base : defaultOnboardingTour();
+  const prevVersion = Number.isInteger(prevRaw.version) && prevRaw.version >= 1 && prevRaw.version <= 99
+    ? prevRaw.version
+    : ONBOARDING_TOUR_VERSION;
+  const prevStatus = ONBOARDING_TOUR_STATUS_SET.has(prevRaw.status) ? prevRaw.status : "pending";
+  const prevStep = normalizeOnboardingStep(prevRaw.currentStep) || ONBOARDING_TOUR_STEPS[0];
+  const prevCompletedSet = new Set(
+    Array.isArray(prevRaw.completedSteps)
+      ? prevRaw.completedSteps.map(normalizeOnboardingStep).filter(Boolean)
+      : []
+  );
+  const prevSkippedAt = normalizeIsoTimestamp(prevRaw.skippedAt) ?? null;
+  const prevCompletedAt = normalizeIsoTimestamp(prevRaw.completedAt) ?? null;
+  const prevUpdatedAt = normalizeIsoTimestamp(prevRaw.updatedAt) ?? null;
+
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return {
+      version: prevVersion,
+      status: prevStatus,
+      currentStep: prevStep,
+      completedSteps: ONBOARDING_TOUR_STEPS.filter((id) => prevCompletedSet.has(id)),
+      skippedAt: prevSkippedAt,
+      completedAt: prevCompletedAt,
+      updatedAt: prevUpdatedAt,
+    };
+  }
+
+  const nextVersion = Number.isInteger(input.version) && input.version >= 1 && input.version <= 99
+    ? input.version
+    : prevVersion;
+
+  if (input.reset === true) {
+    const resetStatus = ONBOARDING_TOUR_STATUS_SET.has(input.status) ? input.status : "pending";
+    const resetStep = normalizeOnboardingStep(input.currentStep) || ONBOARDING_TOUR_STEPS[0];
+    return {
+      version: nextVersion,
+      status: resetStatus,
+      currentStep: resetStep,
+      completedSteps: [],
+      skippedAt: resetStatus === "skipped" ? nowIso : null,
+      completedAt: resetStatus === "completed" ? nowIso : null,
+      updatedAt: nowIso,
+    };
+  }
+
+  const completedSet = Array.isArray(input.completedSteps)
+    ? new Set(input.completedSteps.map(normalizeOnboardingStep).filter(Boolean))
+    : new Set(prevCompletedSet);
+  const marked = normalizeOnboardingStep(input.markStepCompleted);
+  if (marked) completedSet.add(marked);
+  const unmarked = normalizeOnboardingStep(input.unmarkStepCompleted);
+  if (unmarked) completedSet.delete(unmarked);
+  const completedSteps = ONBOARDING_TOUR_STEPS.filter((id) => completedSet.has(id));
+
+  const explicitStatus = ONBOARDING_TOUR_STATUS_SET.has(input.status) ? input.status : null;
+  let nextStatus = explicitStatus || prevStatus;
+  if (!explicitStatus && completedSteps.length === ONBOARDING_TOUR_STEPS.length && nextStatus !== "skipped") {
+    nextStatus = "completed";
+  }
+
+  const nextStep = normalizeOnboardingStep(input.currentStep) || prevStep;
+
+  const inputSkippedAt = normalizeIsoTimestamp(input.skippedAt);
+  const inputCompletedAt = normalizeIsoTimestamp(input.completedAt);
+  const inputUpdatedAt = normalizeIsoTimestamp(input.updatedAt);
+
+  let nextSkippedAt = inputSkippedAt !== undefined ? inputSkippedAt : prevSkippedAt;
+  let nextCompletedAt = inputCompletedAt !== undefined ? inputCompletedAt : prevCompletedAt;
+  if (nextStatus === "skipped") {
+    nextSkippedAt = nextSkippedAt || nowIso;
+  } else if (nextStatus === "completed") {
+    nextCompletedAt = nextCompletedAt || nowIso;
+    nextSkippedAt = null;
+  } else {
+    nextSkippedAt = null;
+    if (input.completedAt === null) nextCompletedAt = null;
+  }
+
+  return {
+    version: nextVersion,
+    status: nextStatus,
+    currentStep: nextStep,
+    completedSteps,
+    skippedAt: nextSkippedAt,
+    completedAt: nextCompletedAt,
+    updatedAt: stampUpdatedAt ? nowIso : (inputUpdatedAt !== undefined ? inputUpdatedAt : prevUpdatedAt),
+  };
+}
 
 function validateContract(contract) {
   if (!contract || typeof contract !== "object" || Array.isArray(contract)) {
@@ -87,6 +290,9 @@ function validateContract(contract) {
   }
   for (const key of CONTRACT_LIST_FIELDS) {
     if (contract[key] !== undefined && !Array.isArray(contract[key])) throw taskError(`contract.${key} 必须为数组`);
+  }
+  if (contract.verificationPolicy !== undefined && !VERIFICATION_POLICIES.has(contract.verificationPolicy)) {
+    throw taskError("contract.verificationPolicy 仅支持 layered 或 always_full");
   }
 }
 
@@ -111,7 +317,11 @@ function gateImportedTaskStatus(status, prev) {
   return { status: explicit, gated: false, reason: null, hadEvidence: false };
 }
 
-export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = {}) {
+export function createOrchestrator({
+  dataDir, onEvent, dryRunLaunch = false, sendGuiTask = pushToGuiClient,
+  readGuiTask = readLatestFromGuiClient, guiPolling = {}, commitPolling = {},
+  sendGuiSessionTask = null, readGuiSessionTask = null, guiMultiWindow = true,
+} = {}) {
   const storage = createStorage(dataDir);
   const iconsDir = path.join(dataDir, "custom-icons");
   fs.mkdirSync(iconsDir, { recursive: true });
@@ -126,6 +336,10 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     })
   );
   const tasks = new Map((loaded?.tasks || []).map((t) => [t.id, t]));
+  const dispatchLanes = new Map((Array.isArray(loaded?.dispatchLanes) ? loaded.dispatchLanes : []).map(lane => [lane.id, lane]));
+  const subtreeBatches = new Map((Array.isArray(loaded?.subtreeBatches) ? loaded.subtreeBatches : []).map(b => [b.id, b]));
+  const guiSessionQueue = Array.isArray(loaded?.guiSessionQueue) ? loaded.guiSessionQueue : [];
+  let guiSessionScheduler = null;
   let workspaceTelemetry;
   const tokenLedger = createTokenLedger({
     dataDir,
@@ -136,29 +350,177 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     getProjects: () => [...projects.values()],
     getTasks: () => [...tasks.values()],
   });
+  // P7.2：Agent 调度层只读工作区工具与按 projectId 隔离的核验记忆。
+  const workspaceMemory = createWorkspaceMemoryStore({ dataDir });
+  const workspaceToolRegistry = createWorkspaceToolRegistry({
+    listProjects: () => [...projects.values()],
+    memory: workspaceMemory,
+    dataDir,
+    onMemoryUpdated: (projectId, memory) => {
+      try {
+        storage.appendEvent({
+          type: "workspace.memory_updated",
+          projectId,
+          digest: memory?.digest || "",
+          verifiedAt: memory?.verifiedAt || null,
+        });
+      } catch {}
+      onEvent?.("workspace.memory_updated", { projectId, memory });
+    },
+  });
+  // T61：War-Room 结构化协作总线（PROPOSAL/CHALLENGE/DECISION/CLAIM/EVIDENCE/VERDICT + 同议题首决防冲突门禁）
+  const warRoomBus = createWarRoomBus({
+    storage,
+    onEvent,
+    onAudit: (type, detail) => {
+      try {
+        storage.appendEvent({ type, ...detail });
+      } catch {}
+    },
+  });
+
+  function resolveWarRoomScope(input = {}) {
+    let projectId = input.projectId ? String(input.projectId).trim() : null;
+    const taskId = input.taskId ? String(input.taskId).trim() : null;
+    if (projectId && !projects.has(projectId)) {
+      throw taskError(`工程不存在: ${projectId}`, 404);
+    }
+    if (taskId) {
+      const task = tasks.get(taskId);
+      if (!task) throw taskError(`任务不存在: ${taskId}`, 404);
+      if (projectId && task.projectId !== projectId) {
+        throw taskError(`任务 ${taskId} 不属于工程 ${projectId}`, 400);
+      }
+      projectId = projectId || task.projectId;
+    }
+    return { projectId, taskId };
+  }
+
+  function postWarRoomMessage(input = {}) {
+    const scope = resolveWarRoomScope(input);
+    return warRoomBus.postMessage({
+      ...input,
+      projectId: scope.projectId,
+      taskId: scope.taskId,
+    });
+  }
+
+  function getWarRoomMessage(id) {
+    return warRoomBus.getMessage(id);
+  }
+
+  function listWarRoomMessages(query = {}) {
+    if (query.projectId && !projects.has(query.projectId)) {
+      throw taskError(`工程不存在: ${query.projectId}`, 404);
+    }
+    if (query.taskId && !tasks.has(query.taskId)) {
+      throw taskError(`任务不存在: ${query.taskId}`, 404);
+    }
+    return warRoomBus.listMessages(query);
+  }
+
+  function getWarRoomDecision(query = {}) {
+    const scope = resolveWarRoomScope(query);
+    return warRoomBus.getDecision({ ...query, projectId: scope.projectId, taskId: scope.taskId });
+  }
+
+  function listWarRoomDecisions(query = {}) {
+    if (query.projectId && !projects.has(query.projectId)) {
+      throw taskError(`工程不存在: ${query.projectId}`, 404);
+    }
+    if (query.taskId && !tasks.has(query.taskId)) {
+      throw taskError(`任务不存在: ${query.taskId}`, 404);
+    }
+    return warRoomBus.listDecisions(query);
+  }
+
+  function getWarRoomTopic(query = {}) {
+    const scope = resolveWarRoomScope(query);
+    return warRoomBus.getTopicSummary({ ...query, projectId: scope.projectId, taskId: scope.taskId });
+  }
+
+  function listWarRoomTopics(query = {}) {
+    if (query.projectId && !projects.has(query.projectId)) {
+      throw taskError(`工程不存在: ${query.projectId}`, 404);
+    }
+    if (query.taskId && !tasks.has(query.taskId)) {
+      throw taskError(`任务不存在: ${query.taskId}`, 404);
+    }
+    return warRoomBus.listTopics(query);
+  }
   const uiLayoutPath = path.join(dataDir, "ui-state.json");
   const ALLOWED_APPROVAL_POLICIES = new Set(["require_approval", "direct_trust"]);
+  const ALLOWED_WORKSPACE_PROFILES = new Set(["developer", "creator"]);
+  const CREATOR_HIDDEN_NAMES = new Set([
+    ".git", ".gitignore", ".gitattributes", ".gitmodules", ".editorconfig", ".npmrc", ".nvmrc",
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "tsconfig.json", "jsconfig.json",
+    "dockerfile", "makefile", ".td-worktrees", "node_modules",
+  ]);
+  function isCreatorNoiseFile(name) {
+    const low = String(name || "").trim().toLowerCase();
+    if (!low) return false;
+    if (CREATOR_HIDDEN_NAMES.has(low)) return true;
+    if (low.startsWith(".env") || low.startsWith(".eslint") || low.startsWith(".prettier")) return true;
+    if (low.startsWith("tsconfig.") && low.endsWith(".json")) return true;
+    if (low.endsWith(".map") || low.endsWith(".d.ts")) return true;
+    return false;
+  }
+  function filterCreatorFileNodes(nodes = []) {
+    const out = [];
+    for (const node of nodes || []) {
+      if (!node || isCreatorNoiseFile(node.name)) continue;
+      if (node.type === "dir" && Array.isArray(node.children)) {
+        out.push({ ...node, children: filterCreatorFileNodes(node.children) });
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  }
   let uiLayout = {
     floatbarMode: "bar",
     appearance: sanitizeAppearance(),
     approvalPolicy: "require_approval",
+    workspaceProfile: "developer",
+    workspaceProfileOnboarded: false,
+    onboardingTour: defaultOnboardingTour(),
     panels: { files: true, progress: true, contract: true, live: true, launcher: true, dock: true },
   };
+  let loadedLegacyOnboarding = false;
   if (fs.existsSync(uiLayoutPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(uiLayoutPath, "utf8"));
-      if (parsed && typeof parsed === "object") uiLayout = sanitizeUiLayout(parsed, uiLayout);
+      if (parsed && typeof parsed === "object") {
+        if (!parsed.onboardingTour && parsed.workspaceProfileOnboarded === true) {
+          loadedLegacyOnboarding = true;
+        }
+        uiLayout = sanitizeUiLayout(parsed, uiLayout);
+      }
     } catch {}
   }
 
-  function sanitizeUiLayout(input, base) {
+  function sanitizeUiLayout(input, base, { stampOnboarding = false } = {}) {
+    const hasProfileUpdate = ALLOWED_WORKSPACE_PROFILES.has(input.workspaceProfile);
+    const hasOnboardingPatch = Boolean(input.onboardingTour && typeof input.onboardingTour === "object" && !Array.isArray(input.onboardingTour));
     const next = {
       floatbarMode: input.floatbarMode === "dot" ? "dot" : (input.floatbarMode === "bar" ? "bar" : base.floatbarMode),
       appearance: sanitizeAppearance(input.appearance, base.appearance),
       approvalPolicy: ALLOWED_APPROVAL_POLICIES.has(input.approvalPolicy)
         ? input.approvalPolicy
         : (base.approvalPolicy || "require_approval"),
+      workspaceProfile: hasProfileUpdate ? input.workspaceProfile : (base.workspaceProfile || "developer"),
+      workspaceProfileOnboarded:
+        typeof input.workspaceProfileOnboarded === "boolean"
+          ? input.workspaceProfileOnboarded
+          : (hasProfileUpdate ? true : Boolean(base.workspaceProfileOnboarded)),
+      onboardingTour: sanitizeOnboardingTour(input.onboardingTour, base.onboardingTour, {
+        stampUpdatedAt: Boolean(stampOnboarding && hasOnboardingPatch),
+      }),
       panels: { ...base.panels },
+      treeCollapsedByProject: {
+        ...sanitizeTreeCollapsedMap(base.treeCollapsedByProject),
+        ...sanitizeTreeCollapsedMap(input.treeCollapsedByProject),
+      },
     };
     if (input.panels && typeof input.panels === "object") {
       for (const k of ["files", "progress", "contract", "live", "launcher", "dock"]) {
@@ -168,21 +530,192 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     return next;
   }
 
+  function sanitizeTreeCollapsedMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [projId, ids] of Object.entries(raw).slice(0, 100)) {
+      if (!projId || projId.length > 80 || !Array.isArray(ids)) continue;
+      const clean = [...new Set(ids.filter(x => typeof x === "string" && x.length > 0 && x.length <= 128))].slice(0, 2000);
+      out[projId] = clean;
+    }
+    return out;
+  }
+
   function getUiLayout() {
     return {
       ...uiLayout,
       appearance: sanitizeAppearance(uiLayout.appearance),
+      onboardingTour: sanitizeOnboardingTour(uiLayout.onboardingTour),
       panels: { ...uiLayout.panels },
+      treeCollapsedByProject: Object.fromEntries(Object.entries(uiLayout.treeCollapsedByProject || {}).map(([k, v]) => [k, [...v]])),
     };
   }
 
+  function getOnboardingStatus({ projectId = "" } = {}) {
+    const tour = sanitizeOnboardingTour(uiLayout.onboardingTour);
+    const requestedProjectId = String(projectId || "").trim();
+    const activeProject = requestedProjectId
+      ? (projects.get(requestedProjectId) || null)
+      : (projects.size > 0 ? projects.values().next().value : null);
+
+    const visibleChannelMembers = memberRegistry.list().filter((m) => {
+      if (!m || m.enabled === false || m.hiddenCard) return false;
+      return ONBOARDING_CHANNEL_KINDS.has(String(m.kind || "").toLowerCase());
+    });
+    const configuredChannels = { gui: 0, cli: 0, api: 0 };
+    let handshakedCount = 0;
+    for (const m of visibleChannelMembers) {
+      const k = String(m.kind || "").toLowerCase();
+      if (Object.hasOwn(configuredChannels, k)) configuredChannels[k] += 1;
+      if (m.handshake?.ok) handshakedCount += 1;
+    }
+
+    const projectTasks = activeProject
+      ? [...tasks.values()].filter((t) => t.projectId === activeProject.id)
+      : [];
+    const hasSeedTask = projectTasks.length > 0;
+    const discoveredTree = activeProject ? discoverProjectTreeHtml(activeProject) : null;
+    const hasTreeHtml = Boolean(discoveredTree?.absPath);
+    const assignedTaskCount = projectTasks.filter((t) => Boolean(t.assignee)).length;
+    const dispatchedTaskCount = projectTasks.filter((t) => {
+      if (Array.isArray(t.runs) && t.runs.length > 0) return true;
+      if (t.activeRunId) return true;
+      return Boolean(
+        t.assignee &&
+        ["running", "waiting_user", "pending_review", "verify_failed", "merge_conflict", "done"].includes(t.status)
+      );
+    }).length;
+
+    const liveChecks = {
+      import_project: requestedProjectId ? Boolean(activeProject) : projects.size > 0,
+      configure_channels: visibleChannelMembers.length > 0,
+      seed_tree_import: Boolean(hasSeedTask && hasTreeHtml),
+      dispatch_agent: dispatchedTaskCount > 0,
+    };
+
+    const markedSet = new Set(tour.completedSteps);
+    const steps = ONBOARDING_STEP_META.map((meta, index) => {
+      const liveDone = Boolean(liveChecks[meta.id]);
+      const markedDone = markedSet.has(meta.id);
+      return {
+        id: meta.id,
+        index,
+        title: meta.title,
+        liveDone,
+        markedDone,
+        done: liveDone || markedDone,
+      };
+    });
+    const doneCount = steps.filter((s) => s.done).length;
+    const allStepsDone = doneCount === steps.length;
+    const recommendedStep = steps.find((s) => !s.done)?.id || ONBOARDING_TOUR_STEPS[ONBOARDING_TOUR_STEPS.length - 1];
+
+    const hasExistingWorkspaceData = projects.size > 0 || visibleChannelMembers.length > 0 || tasks.size > 0;
+    const isLegacyUser = Boolean(tour.updatedAt === null && (loadedLegacyOnboarding || hasExistingWorkspaceData));
+    let shouldAutoOpen = false;
+    if (tour.status === "in_progress") shouldAutoOpen = true;
+    else if (tour.status === "pending") shouldAutoOpen = tour.updatedAt !== null ? true : !isLegacyUser;
+
+    return {
+      version: tour.version,
+      tour,
+      shouldAutoOpen,
+      isLegacyUser,
+      projectId: activeProject?.id || null,
+      projectName: activeProject?.name || null,
+      requestedProjectId: requestedProjectId || null,
+      projectFound: Boolean(activeProject),
+      recommendedStep,
+      allStepsDone,
+      progress: {
+        doneCount,
+        totalSteps: steps.length,
+        percent: Math.round((doneCount / steps.length) * 100),
+      },
+      live: {
+        hasProject: projects.size > 0,
+        projectCount: projects.size,
+        hasChannelMember: visibleChannelMembers.length > 0,
+        memberCount: visibleChannelMembers.length,
+        handshakedCount,
+        configuredChannels,
+        hasSeedTask,
+        taskCount: projectTasks.length,
+        hasTreeHtml,
+        treeHtmlRelPath: discoveredTree?.relPath || null,
+        assignedTaskCount,
+        dispatchedTaskCount,
+        hasDispatchedTask: dispatchedTaskCount > 0,
+      },
+      steps,
+    };
+  }
+
+  function syncSecretaryToneForProfile(profile) {
+    try {
+      if (typeof secretary?.memory?.setTechnicalDepth === "function") {
+        secretary.memory.setTechnicalDepth(profile === "creator" ? 0.2 : 0.85);
+      }
+    } catch {}
+  }
+
   function updateUiLayout(patch = {}) {
-    uiLayout = sanitizeUiLayout(patch, uiLayout);
+    const prevProfile = uiLayout.workspaceProfile;
+    uiLayout = sanitizeUiLayout(patch, uiLayout, { stampOnboarding: true });
     const tmp = `${uiLayoutPath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(uiLayout, null, 2)}\n`, "utf8");
     fs.renameSync(tmp, uiLayoutPath);
-    onEvent?.("ui.layout", uiLayout);
-    return getUiLayout();
+    if (patch && ALLOWED_WORKSPACE_PROFILES.has(patch.workspaceProfile) && patch.syncAssistantTone !== false && (uiLayout.workspaceProfile !== prevProfile || patch.workspaceProfileOnboarded === true)) {
+      syncSecretaryToneForProfile(uiLayout.workspaceProfile);
+    }
+    const snapshotLayout = getUiLayout();
+    onEvent?.("ui.layout", snapshotLayout);
+    return snapshotLayout;
+  }
+
+  function getEffectiveWorkspaceProfile(projectId = "") {
+    const globalProfile = uiLayout.workspaceProfile || "developer";
+    const proj = projectId ? projects.get(projectId) : null;
+    const projectOverride = proj && ALLOWED_WORKSPACE_PROFILES.has(proj.workspaceProfile) ? proj.workspaceProfile : null;
+    const profile = projectOverride || globalProfile;
+    return {
+      profile,
+      source: projectOverride ? "project" : "global",
+      projectOverride,
+      globalProfile,
+      assistantDefaultTone: profile === "creator" ? "vibe" : "pro_dev",
+    };
+  }
+
+  function updateProjectWorkspaceProfile(projectId, rawProfile, { syncAssistantTone = true } = {}) {
+    const proj = projects.get(projectId);
+    if (!proj) throw taskError(`工程不存在: ${projectId}`, 404);
+    let nextOverride = null;
+    if (rawProfile !== null && rawProfile !== undefined && rawProfile !== "" && rawProfile !== "inherit") {
+      const clean = String(rawProfile).trim().toLowerCase();
+      if (!ALLOWED_WORKSPACE_PROFILES.has(clean)) {
+        throw taskError(`无效工作区模式: ${rawProfile}（仅支持 developer / creator / inherit）`, 400);
+      }
+      nextOverride = clean;
+    }
+    proj.workspaceProfile = nextOverride;
+    const effective = getEffectiveWorkspaceProfile(projectId);
+    if (syncAssistantTone) syncSecretaryToneForProfile(effective.profile);
+    persist({
+      type: "project.profile_updated",
+      projectId: proj.id,
+      workspaceProfile: nextOverride,
+      effectiveWorkspaceProfile: effective.profile,
+    });
+    onEvent?.("project.updated", {
+      project: { ...proj, effectiveWorkspaceProfile: effective.profile },
+      effectiveWorkspaceProfile: effective.profile,
+    });
+    return {
+      ok: true,
+      project: { ...proj, workspaceProfile: nextOverride, effectiveWorkspaceProfile: effective.profile },
+      ...effective,
+    };
   }
 
   function getApprovalPolicy() {
@@ -194,10 +727,30 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     if (!proj) throw Object.assign(new Error(`工程不存在: ${projectId}`), { statusCode: 404 });
     const projTasks = [...tasks.values()].filter((t) => t.projectId === projectId && !["done", "cancelled"].includes(t.status));
     const activeRuns = [];
+    const liveFileMap = new Map(); // relPath -> [{ taskId, title, branch }]
+    const liveFilesByTask = new Map();
     for (const t of projTasks) {
       const r = (t.runs || []).find((x) => x.id === t.activeRunId) || (t.runs || [])[t.runs.length - 1];
-      if (r && r.branch) activeRuns.push({ taskId: t.id, title: t.title, branch: r.branch });
+      if (!r || !r.branch) continue;
+      activeRuns.push({ taskId: t.id, title: t.title, branch: r.branch, worktreePath: r.worktreePath || "", baseCommit: r.baseCommit || "" });
+      if (r.worktreePath && fs.existsSync(r.worktreePath) && isGitRepository(r.worktreePath)) {
+        try {
+          const scope = collectDiffAndScope(r.worktreePath, { baseCommit: r.baseCommit, strict: false });
+          const files = scope.changedFiles || [];
+          liveFilesByTask.set(t.id, new Set(files));
+          for (const rel of files) {
+            const list = liveFileMap.get(rel) || [];
+            list.push({ taskId: t.id, title: t.title, branch: r.branch });
+            liveFileMap.set(rel, list);
+          }
+        } catch {}
+      }
     }
+    const liveOverlaps = [...liveFileMap.entries()]
+      .filter(([, list]) => list.length >= 2)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([file, list]) => ({ file, tasks: list }));
+
     const baseBranch = proj.defaultBranch || "main";
     const pairs = [];
     for (const item of activeRuns) {
@@ -207,16 +760,24 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     for (let i = 0; i < activeRuns.length; i++) {
       for (let j = i + 1; j < activeRuns.length; j++) {
         const res = dryRunMergeRadar(proj.rootPath, activeRuns[i].branch, activeRuns[j].branch);
+        const setA = liveFilesByTask.get(activeRuns[i].taskId) || new Set();
+        const setB = liveFilesByTask.get(activeRuns[j].taskId) || new Set();
+        const liveOverlapFiles = [...setA].filter((f) => setB.has(f)).sort();
+        const mergedConflictFiles = [...new Set([...(res.conflictFiles || []), ...liveOverlapFiles])].sort();
         pairs.push({
           target: activeRuns[i].branch,
           branch: activeRuns[j].branch,
           taskA: activeRuns[i].taskId,
           taskB: activeRuns[j].taskId,
           ...res,
+          liveOverlapFiles,
+          hasLiveOverlap: liveOverlapFiles.length > 0,
+          hasConflict: Boolean(res.hasConflict || liveOverlapFiles.length > 0),
+          conflictFiles: mergedConflictFiles,
         });
       }
     }
-    return { projectId, baseBranch, activeBranchCount: activeRuns.length, pairs };
+    return { projectId, baseBranch, activeBranchCount: activeRuns.length, liveOverlaps, pairs };
   }
   const stateMachine = createStateMachine({
     initialDedupedKeys: loaded?.dedupedEventKeys || [],
@@ -230,15 +791,186 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     onAudit: (ev) => storage.appendEvent(ev),
     getApprovalPolicy,
   });
+  function recordDispatch(run, dispatch) {
+    // SQLite keeps the ordered dispatch history; the snapshot restores each
+    // attempt's latest state without replaying it as a new delivery.
+    storage.upsertRun({ ...run, projectId: dispatch.projectId, taskId: dispatch.taskId });
+    storage.appendDispatch(dispatch);
+  }
+
   const taskSupervisor = createTaskSupervisor({
+    onDispatch: recordDispatch,
     prepareDispatch, deliver: deliverTaskToMember, getTask: id => tasks.get(id),
-    transitionTask, advanceTaskToPendingReview, approveTaskCompletion,
-    getApprovalPolicy, interactionBroker, onEvent, persist,
+    transitionTask, advanceTaskToPendingReview,
+    interactionBroker, onEvent, persist,
   });
   const dispatchTaskToMember = taskSupervisor.dispatch;
+  const checkouts = createCheckoutCache();
+  const inCheckout = new Map(), memberTurns = new Map();
+  const preparedTree = Symbol("prepared Git checkout");
+
+  // Opening a saved project can bypass assignTask entirely. Debounce
+  // selections and replenish only when another bound task can use a copy.
+  const warmTimers = new Map();
+  const selections = new Map();
+  function checkingOut(projectId) {
+    for (const ticket of inCheckout.values()) {
+      if (ticket.projectId === projectId) return true;
+    }
+    return false;
+  }
+  function scheduleWarm(project) {
+    clearTimeout(warmTimers.get(project.id));
+    const timer = setTimeout(async () => {
+      // Debounce overlaps the initial scan. Let that scan finish before
+      // writing a speculative worktree, including replenishment after dispatch.
+      const scan = selections.get(project.id);
+      if (scan) {
+        try { await scan; }
+        catch {
+          if (warmTimers.get(project.id) === timer) warmTimers.delete(project.id);
+          return;
+        }
+      }
+      if (warmTimers.get(project.id) !== timer) return;
+      warmTimers.delete(project.id);
+      if (orchestratorDisposed || projects.get(project.id) !== project ||
+          !workspaceAvailable(project) || !largeCheckout(project.rootPath)) return;
+      if (checkingOut(project.id)) {
+        scheduleWarm(project);
+        return;
+      }
+      const queued = new Set(guiSessionQueue.map(q => q.taskId));
+      for (const task of tasks.values()) {
+        if (task.projectId !== project.id || !task.assignee || task.runs?.length ||
+            !["draft", "ready"].includes(task.status) || inCheckout.has(task.id) || queued.has(task.id)) continue;
+        const member = resolveMemberRef(task.assignee);
+        if (!member || member.enabled === false || member.kind === "mcp") continue;
+        checkouts.warm(project.rootPath, project.defaultBranch || "HEAD");
+        break;
+      }
+    }, 120);
+    timer.unref();
+    warmTimers.set(project.id, timer);
+  }
+
+  // Selection scans share the event loop with interactive dispatch. Watch
+  // before yielding and resolve task state again after any in-flight checkout.
+  async function watchSelection(project, cancelled) {
+    const { id, rootPath } = project;
+    workspaceTelemetry.watchProject(id, { attachOnly: true });
+    const check = () => {
+      if (orchestratorDisposed || cancelled?.() || projects.get(id) !== project || project.rootPath !== rootPath)
+        throw taskError("已取消工作区核验", 409);
+    };
+    const deadline = Date.now() + 900;
+    async function pause() {
+      await new Promise(resolve => setImmediate(resolve));
+      check();
+      while (checkingOut(id) && Date.now() < deadline) {
+        const active = [...inCheckout.values()].filter(ticket => ticket.projectId === id);
+        let timeout;
+        await Promise.race([
+          Promise.all(active.map(ticket => ticket.turn)),
+          new Promise(resolve => { timeout = setTimeout(resolve, deadline - Date.now()); }),
+        ]);
+        clearTimeout(timeout);
+        check();
+      }
+    }
+    // On invalidation or read failure use the normal verified sampler and
+    // its error policy. The caller cannot supply counts or override the root.
+    const read = await workspaceToolRegistry.prepareSelection(id, pause).catch(() => undefined);
+    check();
+    requireWorkspace(id);
+    if (checkingOut(id)) return workspaceTelemetry.watchProject(id, { selected: true }, read);
+    return workspaceTelemetry.watchSelection(id, read, check);
+  }
+
+  // HTTP requests can await Git. Keep the synchronous batch, recovery and
+  // queue APIs intact and never hold a snapshot batch across an await.
+  async function dispatchHttp(taskId, options, acknowledge) {
+    const task = tasks.get(taskId), project = projects.get(task?.projectId);
+    const member = resolveMemberRef(options.memberId || task?.assignee);
+    const dispatch = tree => dispatchTaskToMember(taskId, { ...options, [preparedTree]: tree }, acknowledge);
+    if (inCheckout.has(taskId)) throw taskError("任务正在准备工作区", 409);
+    if (!project || !member || member.enabled === false || member.kind === "mcp" ||
+        !["draft", "ready"].includes(task.status) || task.runs?.length) return dispatch();
+    const entries = largeCheckoutSize(project.rootPath);
+    if (!entries) return dispatch();
+
+    const root = project.rootPath, ref = project.defaultBranch || "HEAD";
+    const previous = memberTurns.get(member.id);
+    let release;
+    const turn = new Promise(resolve => { release = resolve; });
+    memberTurns.set(member.id, turn);
+    const ticket = { projectId: project.id, turn, cancelled: false };
+    inCheckout.set(taskId, ticket);
+    const original = JSON.stringify(task);
+    function validate() {
+      if (orchestratorDisposed || ticket.cancelled || tasks.get(taskId) !== task ||
+          projects.get(task.projectId) !== project || project.rootPath !== root ||
+          (project.defaultBranch || "HEAD") !== ref || !workspaceAvailable(project) ||
+          JSON.stringify(task) !== original ||
+          resolveMemberRef(options.memberId || task.assignee)?.id !== member.id ||
+          memberRegistry.get(member.id)?.enabled === false) {
+        throw taskError("派工上下文已变更，请重新确认", 409);
+      }
+    }
+    const full = () => member.kind === "gui" && !guiSessionScheduler.checkCapacity(taskId, member.id).ok;
+    let tree;
+    try {
+      if (previous) await previous;
+      validate();
+      if (full() || guiSessionQueue.some(q => q.taskId === taskId)) return dispatch();
+      const slug = task.id.replace(/[^a-zA-Z0-9._-]/g, "-") + "-r1";
+      tree = await checkouts.checkout({
+        onColdStart: () => {
+          storage.prepareTaskSnapshot(tasks);
+          // Only correlate an in-flight UI request. This is not an accepted
+          // dispatch: the checkpoint and durable snapshot are still pending.
+          if (options.progressId) onEvent?.("task.checkout", {
+            projectId: project.id, taskId, progressId: options.progressId,
+          });
+        },
+        root, ref, entries, branch: "td/" + slug, worktreePath: path.join(root, ".td-worktrees", slug),
+      }, validate);
+      tree.root = root;
+      validate();
+      if (full()) {
+        await discardCheckout(root, tree);
+        tree = null;
+        validate();
+      }
+      const result = dispatch(tree);
+      if (tree && result.accepted && !result.queued) scheduleWarm(project);
+      return result;
+    } catch (err) {
+      if (tree && !task.runs?.some(r => r.worktreePath === tree.worktreePath)) await discardCheckout(root, tree);
+      if (err.statusCode) throw err;
+      throw taskError("创建 worktree 失败: " + (err.stderr || err.message), 500);
+    } finally {
+      inCheckout.delete(taskId);
+      if (!inCheckout.size) storage.stopTaskSnapshotPreparation();
+      if (memberTurns.get(member.id) === turn) memberTurns.delete(member.id);
+      release();
+    }
+  }
+
+  guiSessionScheduler = createGuiSessionScheduler({
+    queue: guiSessionQueue,
+    getTask: id => tasks.get(id) || null,
+    listTasks: () => [...tasks.values()],
+    getMember: id => memberRegistry.get(id),
+    dispatchQueued: (taskId, memberId) => taskSupervisor.dispatch(taskId, { memberId, mode: "develop", [guiQueueToken]: true }),
+    onPersist: ev => persist(ev || null),
+    onEvent: (type, payload) => onEvent?.(type, payload),
+    onLog: info => { try { storage.appendEvent({ type: "gui.session_queue_dispatch_failed", ...info }); } catch {} },
+  });
   const prereviewProbe = createPrereviewProbe({
     getTask: (id) => tasks.get(id),
     getProject: (id) => projects.get(id) || null,
+    getVerificationOptions: task => verificationOptionsForTask(task),
     onPersist: (task, report) => {
       persist({
         type: "task.precheck_updated",
@@ -247,8 +979,15 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         status: report.status,
         failedChecks: report.failedChecks || [],
       });
+      try { subtreeRunner?.notifyPrecheck(task.id, report); } catch {}
+      try { onPrecheckCompletedForDirectTrust(task, report); } catch {}
     },
-    onEvent,
+    onEvent: (type, payload, ...rest) => {
+      onEvent?.(type, payload, ...rest);
+      if (type === PREREVIEW_EVENT) {
+        try { subtreeRunner?.notifyPrecheck(payload?.taskId, payload?.precheck); } catch {}
+      }
+    },
   });
   const commandRouter = createCommandRouter({ memberRegistry });
   const commandRuns = createCommandRunRegistry({ onEvent });
@@ -258,6 +997,13 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const raw = String(ref || "").trim().replace(/^@/, "");
     if (!raw) return null;
     return memberRegistry.get(raw) || memberRegistry.findByName(raw) || null;
+  }
+
+  function assertMemberEnabled(member) {
+    if (member?.enabled === false) {
+      throw taskError(`成员 @${member.name || member.id} 已停用，请先恢复启用后再分配或派工`, 409);
+    }
+    return member;
   }
 
   /** 任务执行者快照（memberId 为唯一真源，名称/层级/品牌仅作展示与离线兜底） */
@@ -299,13 +1045,29 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     },
   });
 
+  // A synchronous dispatch issues several transitions. Journal every event,
+  // but publish the complete snapshot before handing control to the executor.
+  let snapshotDepth = 0;
+  let snapshotPending = false;
   function persist(auditEvent = null) {
     if (auditEvent) storage.appendEvent(auditEvent);
+    if (snapshotDepth) {
+      snapshotPending = true;
+      return;
+    }
+    saveSnapshot();
+  }
+
+  function saveSnapshot() {
+    snapshotPending = false;
     storage.saveSnapshot({
       version: 1,
       savedAt: new Date().toISOString(),
       projects: [...projects.values()],
       tasks: [...tasks.values()],
+      dispatchLanes: [...dispatchLanes.values()],
+      subtreeBatches: [...subtreeBatches.values()],
+      guiSessionQueue: [...guiSessionQueue],
       members: memberRegistry.exportForDisk(),
       dedupedEventKeys: stateMachine.exportDedupedKeys(),
     });
@@ -318,30 +1080,41 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const canonicalRoot = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
     for (const proj of projects.values()) {
       if (!proj?.rootPath) continue;
-      const existingCanonical = fs.existsSync(proj.rootPath)
-        ? fs.realpathSync(proj.rootPath)
-        : path.resolve(proj.rootPath);
-      if (existingCanonical === canonicalRoot) return proj;
+      // Stored roots are already canonical. A replaced symlink must not redirect an existing ID.
+      if (proj.rootPath === canonicalRoot) return proj;
     }
     return null;
   }
 
-  function registerProject({ id, name, rootPath, defaultBranch = "main", workspaceName = "", workspaceId = "" }) {
+  function registerProject({ id, name, rootPath, defaultBranch = "main", workspaceName = "", workspaceId = "", workspaceProfile = null }) {
+    if (typeof rootPath !== "string" || !rootPath.trim()) throw taskError("请指定工程目录");
     const absRoot = path.resolve(String(rootPath || ""));
     if (!fs.existsSync(absRoot) || !fs.statSync(absRoot).isDirectory()) {
       throw Object.assign(new Error(`工程目录不存在: ${absRoot}`), { statusCode: 400 });
     }
+    const cleanProfile = ALLOWED_WORKSPACE_PROFILES.has(String(workspaceProfile || "").trim().toLowerCase())
+      ? String(workspaceProfile).trim().toLowerCase()
+      : null;
     const canonicalRoot = fs.realpathSync(absRoot);
     const existing = findProjectByRootPath(canonicalRoot);
     if (existing) {
+      let dirty = false;
       if (workspaceName || workspaceId) {
         const ws = deriveWorkspaceMeta({ ...existing, workspaceName: workspaceName || existing.workspaceName, workspaceId: workspaceId || existing.workspaceId });
         existing.workspaceId = ws.workspaceId;
         existing.workspaceName = ws.workspaceName;
-        persist({ type: "project.workspace_updated", projectId: existing.id, workspaceId: ws.workspaceId, workspaceName: ws.workspaceName });
+        dirty = true;
       }
-      return existing;
+      if (cleanProfile && existing.workspaceProfile !== cleanProfile) {
+        existing.workspaceProfile = cleanProfile;
+        dirty = true;
+      }
+      if (dirty) {
+        persist({ type: "project.workspace_updated", projectId: existing.id, workspaceId: existing.workspaceId, workspaceName: existing.workspaceName, workspaceProfile: existing.workspaceProfile || null });
+      }
+      return { ...existing, workspaceProfile: existing.workspaceProfile || null, effectiveWorkspaceProfile: existing.workspaceProfile || uiLayout.workspaceProfile || "developer" };
     }
+    if (id && projects.has(id)) throw taskError("工程 ID 已绑定其他目录", 409);
     const projId = id || `prj_${crypto.randomBytes(4).toString("hex")}`;
     const ws = deriveWorkspaceMeta({ rootPath: canonicalRoot, workspaceName, workspaceId });
     const project = {
@@ -350,17 +1123,39 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       rootPath: canonicalRoot,
       workspaceId: ws.workspaceId,
       workspaceName: ws.workspaceName,
+      workspaceProfile: cleanProfile,
       defaultBranch,
       createdAt: new Date().toISOString(),
     };
     projects.set(projId, project);
-    persist({ type: "project.registered", projectId: projId, name: project.name });
-    onEvent?.("project.registered", project);
+    persist({ type: "project.registered", projectId: projId, name: project.name, workspaceProfile: cleanProfile });
+    onEvent?.("project.registered", { ...project, effectiveWorkspaceProfile: cleanProfile || uiLayout.workspaceProfile || "developer" });
+    return { ...project, effectiveWorkspaceProfile: cleanProfile || uiLayout.workspaceProfile || "developer" };
+  }
+
+  function workspaceAvailable(project) {
+    try {
+      return fs.realpathSync(project.rootPath) === project.rootPath && fs.statSync(project.rootPath).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  function requireWorkspace(id) {
+    const project = projects.get(id);
+    if (!project) throw taskError("工程不存在", 404);
+    if (!workspaceAvailable(project)) throw taskError("工程目录已失效，请重新选择工程", 409);
     return project;
   }
 
-  function listProjects() {
-    return [...projects.values()];
+  function listProjects({ checkRoots = false } = {}) {
+    const globalProfile = uiLayout.workspaceProfile || "developer";
+    return [...projects.values()].map((p) => ({
+      ...p,
+      workspaceProfile: ALLOWED_WORKSPACE_PROFILES.has(p.workspaceProfile) ? p.workspaceProfile : null,
+      effectiveWorkspaceProfile: ALLOWED_WORKSPACE_PROFILES.has(p.workspaceProfile) ? p.workspaceProfile : globalProfile,
+      ...(checkRoots ? { available: workspaceAvailable(p) } : {}),
+    }));
   }
 
   function getProject(projectId) {
@@ -368,21 +1163,268 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
   }
 
   function getProjectFiles(projectId, options = {}) {
-    const proj = projects.get(projectId);
-    if (!proj) throw Object.assign(new Error(`工程不存在: ${projectId}`), { statusCode: 404 });
-    return scanProjectFileTree(proj.rootPath, options);
+    const proj = requireWorkspace(projectId);
+    const requestedProfile = ALLOWED_WORKSPACE_PROFILES.has(String(options.workspaceProfile || "").trim().toLowerCase())
+      ? String(options.workspaceProfile).trim().toLowerCase()
+      : getEffectiveWorkspaceProfile(projectId).profile;
+    const tree = scanProjectFileTree(proj.rootPath, options);
+    if (requestedProfile === "creator" && options.includeAll !== true) {
+      return {
+        ...tree,
+        nodes: filterCreatorFileNodes(tree.nodes),
+        workspaceProfile: "creator",
+        filteredForCreator: true,
+      };
+    }
+    return {
+      ...tree,
+      workspaceProfile: requestedProfile,
+      filteredForCreator: false,
+    };
   }
 
   function getProjectFile(projectId, relPath) {
-    const proj = projects.get(projectId);
-    if (!proj) throw Object.assign(new Error(`工程不存在: ${projectId}`), { statusCode: 404 });
+    const proj = requireWorkspace(projectId);
     return readProjectFile(proj.rootPath, relPath);
   }
 
   function getProjectFileRaw(projectId, relPath) {
-    const proj = projects.get(projectId);
-    if (!proj) throw Object.assign(new Error(`工程不存在: ${projectId}`), { statusCode: 404 });
+    const proj = requireWorkspace(projectId);
     return readProjectFileRaw(proj.rootPath, relPath);
+  }
+
+  function getProjectFileForEdit(projectId, relPath) {
+    const proj = requireWorkspace(projectId);
+    return readProjectFileForEdit(proj.rootPath, relPath);
+  }
+
+  function saveProjectFile(projectId, relPath, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = writeProjectFileAtomic(proj.rootPath, relPath, payload);
+    persist({
+      type: "project.file_saved",
+      projectId: proj.id,
+      relPath: result.file.relPath,
+      sha256: result.file.sha256,
+      changed: result.changed,
+      snapshotId: result.snapshot?.id || null,
+    });
+    onEvent?.("project.file_updated", {
+      projectId: proj.id,
+      relPath: result.file.relPath,
+      file: result.file,
+      snapshot: result.snapshot,
+    });
+    return result;
+  }
+
+  function saveProjectFileAsVersion(projectId, sourceRelPath, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = saveProjectFileAsNewVersion(proj.rootPath, sourceRelPath, payload);
+    persist({
+      type: "project.file_saved_as",
+      projectId: proj.id,
+      sourceRelPath: result.sourceRelPath,
+      relPath: result.file.relPath,
+      sha256: result.file.sha256,
+      snapshotId: result.snapshot?.id || null,
+    });
+    onEvent?.("project.file_updated", {
+      projectId: proj.id,
+      relPath: result.file.relPath,
+      sourceRelPath: result.sourceRelPath,
+      file: result.file,
+      snapshot: result.snapshot,
+    });
+    return result;
+  }
+
+  function listProjectFileRevisions(projectId, relPath) {
+    const proj = requireWorkspace(projectId);
+    return listFileRevisions(proj.rootPath, relPath);
+  }
+
+  function getProjectFileRevision(projectId, relPath, revisionId) {
+    const proj = requireWorkspace(projectId);
+    return readFileRevision(proj.rootPath, relPath, revisionId);
+  }
+
+  function createProjectFileRevision(projectId, relPath, options = {}) {
+    const proj = requireWorkspace(projectId);
+    return createFileRevisionSnapshot(proj.rootPath, relPath, options);
+  }
+
+  function restoreProjectFileRevision(projectId, relPath, revisionId, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = restoreFileRevision(proj.rootPath, relPath, revisionId, payload);
+    persist({
+      type: "project.file_restored",
+      projectId: proj.id,
+      relPath: result.file.relPath,
+      restoredFrom: result.restoredFrom,
+      sha256: result.file.sha256,
+    });
+    onEvent?.("project.file_updated", {
+      projectId: proj.id,
+      relPath: result.file.relPath,
+      file: result.file,
+      restoredFrom: result.restoredFrom,
+    });
+    return result;
+  }
+
+  function listProjectAnnotations(projectId, { relPath = "", status = "" } = {}) {
+    const proj = requireWorkspace(projectId);
+    return listAnnotations(proj.rootPath, relPath, { status });
+  }
+
+  function createProjectAnnotation(projectId, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = createAnnotation(proj.rootPath, payload);
+    persist({
+      type: "project.annotation_created",
+      projectId: proj.id,
+      relPath: result.annotation.relPath,
+      annotationId: result.annotation.id,
+    });
+    onEvent?.("project.annotations_updated", {
+      projectId: proj.id,
+      relPath: result.annotation.relPath,
+      action: "created",
+      annotation: result.annotation,
+    });
+    return result;
+  }
+
+  function updateProjectAnnotation(projectId, annotationId, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = updateAnnotation(proj.rootPath, annotationId, payload, { relPath: payload.relPath || "" });
+    persist({
+      type: "project.annotation_updated",
+      projectId: proj.id,
+      relPath: result.annotation.relPath,
+      annotationId: result.annotation.id,
+      status: result.annotation.status,
+    });
+    onEvent?.("project.annotations_updated", {
+      projectId: proj.id,
+      relPath: result.annotation.relPath,
+      action: "updated",
+      annotation: result.annotation,
+    });
+    return result;
+  }
+
+  function deleteProjectAnnotation(projectId, annotationId, { relPath = "" } = {}) {
+    const proj = requireWorkspace(projectId);
+    const result = deleteAnnotation(proj.rootPath, annotationId, { relPath });
+    persist({
+      type: "project.annotation_deleted",
+      projectId: proj.id,
+      relPath: result.relPath,
+      annotationId: result.deletedId,
+    });
+    onEvent?.("project.annotations_updated", {
+      projectId: proj.id,
+      relPath: result.relPath,
+      action: "deleted",
+      deletedId: result.deletedId,
+    });
+    return result;
+  }
+
+  /** T32 多模态交接包构建与一键分发给指定 @AI / 孵化为图文任务 */
+  async function createProjectHandoff(projectId, payload = {}) {
+    const proj = requireWorkspace(projectId);
+    const action = ["build", "send_ai", "create_task"].includes(payload.action) ? payload.action : "build";
+    const bundle = buildHandoffBundle(proj.rootPath, payload);
+
+    persist({
+      type: "project.handoff_created",
+      projectId: proj.id,
+      bundleId: bundle.id,
+      modality: bundle.modality,
+      sourceRelPath: bundle.source?.relPath || null,
+      action,
+    });
+    onEvent?.("project.handoff_created", {
+      projectId: proj.id,
+      bundleId: bundle.id,
+      modality: bundle.modality,
+      action,
+      bundleRelPath: bundle.bundleRelPath,
+    });
+
+    if (action === "send_ai") {
+      const rawMember = String(payload.member || payload.targetMember || "").trim();
+      if (!rawMember) throw taskError("一键发给外部 AI 需要指定目标成员 member", 400);
+      const member = resolveMemberRef(rawMember);
+      if (!member) throw taskError(`未找到目标 AI 成员: ${rawMember}`, 404);
+      assertMemberEnabled(member);
+      const message = `@${member.name} ${bundle.prompt}`;
+      const dispatch = await executeCommand({
+        projectId: proj.id,
+        message,
+        mode: payload.mode || "discuss",
+        bypassSecretary: true,
+        guiAutoSend: payload.guiAutoSend !== false,
+      });
+      return {
+        ok: true,
+        action,
+        member: memberSnapshot(member),
+        bundle,
+        dispatch,
+      };
+    }
+
+    if (action === "create_task") {
+      const srcRel = bundle.source?.relPath || "";
+      const baseName = srcRel ? path.posix.basename(srcRel) : bundle.id;
+      const taskTitle =
+        String(payload.title || "").trim() ||
+        `${bundle.modality === "image" || bundle.modality === "multimodal" ? "图文协作" : "文稿修订"} · ${baseName}`;
+      const contextFiles = [
+        srcRel,
+        bundle.visualArtifacts?.annotatedImage?.relPath,
+        bundle.visualArtifacts?.maskImage?.relPath,
+        bundle.bundleRelPath,
+        ...(bundle.attachments || []).map((a) => a.relPath),
+      ].filter(Boolean);
+      const uniqueContext = [...new Set(contextFiles)];
+      const allowedPaths = Array.isArray(payload.allowedPaths) && payload.allowedPaths.length
+        ? payload.allowedPaths
+        : (srcRel ? [srcRel] : []);
+      const task = createTask(proj.id, {
+        title: taskTitle,
+        kind: bundle.modality === "image" || bundle.modality === "multimodal" ? "creative" : (payload.kind || "code"),
+        status: payload.status || "ready",
+        assignee: payload.member || payload.assignee || null,
+        contract: {
+          goal: bundle.instruction || `基于多模态交接包 ${bundle.id} 完成 ${baseName} 修订`,
+          allowedPaths,
+          contextFiles: uniqueContext,
+        },
+      });
+      return {
+        ok: true,
+        action,
+        bundle,
+        task,
+      };
+    }
+
+    return { ok: true, action, bundle };
+  }
+
+  function listProjectHandoffs(projectId, { sourcePath = "" } = {}) {
+    const proj = requireWorkspace(projectId);
+    return listHandoffBundles(proj.rootPath, { sourcePath });
+  }
+
+  function getProjectHandoff(projectId, bundleId) {
+    const proj = requireWorkspace(projectId);
+    return readHandoffBundle(proj.rootPath, bundleId);
   }
 
   function isLikelyTaskTreeHtmlFile(filePath) {
@@ -471,8 +1513,18 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     };
   }
 
-  function listProjectTasks(projectId) {
-    const list = [...tasks.values()].filter((t) => t.projectId === projectId);
+  function tasksForDispatch(projectId) {
+    const list = [...tasks.values()].filter(t => t.projectId === projectId);
+    if (!guiSessionQueue.length) return list;
+    // Overlay the member's shared queue only on view and planning copies.
+    const waiting = new Map(guiSessionScheduler.listQueue(projectId).map(
+      ({ taskId, position, queueLength }) => [taskId, { position, queueLength }]
+    ));
+    return list.map(task => waiting.has(task.id) ? { ...task, guiQueue: waiting.get(task.id) } : task);
+  }
+
+  function listProjectTasks(projectId, { withQueue = false } = {}) {
+    const list = withQueue ? tasksForDispatch(projectId) : [...tasks.values()].filter(t => t.projectId === projectId);
     const project = projects.get(projectId) || null;
     return {
       tasks: list,
@@ -481,17 +1533,93 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     };
   }
 
+  // Summarize in-memory state only. Heartbeats must not scan files or poll Git.
+  function streamProgress() {
+    const activeDispatches = [];
+    const progress = { total: tasks.size, running: 0, pendingReview: 0, done: 0 };
+    for (const task of tasks.values()) {
+      if (task.status === "done") progress.done++;
+      if (task.status === "pending_review") progress.pendingReview++;
+      if (task.status === "running") progress.running++;
+      const run = currentRun(task);
+      const latest = run?.dispatches?.at(-1);
+      if (latest?.status !== "active" || run.stoppedAt ||
+          latest.attemptId !== task.supervision?.attemptId) continue;
+      activeDispatches.push({ projectId: task.projectId, taskId: task.id, runId: run.id,
+        dispatchId: latest.attemptId, phase: task.supervision.phase });
+    }
+    return { activeDispatches, progress };
+  }
+
+  function dispatchMembers(now) {
+    const store = createModelKnowledgeStore({ dataDir });
+    return memberRegistry.list().map(m => store.decorate(m, { now }));
+  }
+
+  // Read-only preview. Resolve all tasks and members locally, never take scores,
+  // commands, permissions or replacement task objects from the request.
+  function previewPoolRebalance(projectId, { taskIds, triggerEvent, addedMembers = [], quotaSnapshots = [] } = {}) {
+    if (!projects.has(projectId)) throw taskError("工程不存在", 404);
+    if (!Array.isArray(taskIds) || !taskIds.length || taskIds.length > 12 || !Array.isArray(addedMembers)) {
+      throw taskError("请选择 1 至 12 个任务，并提供有效的成员列表");
+    }
+    const pendingTasks = taskIds.map(id => {
+      const task = tasks.get(id);
+      if (!task || task.projectId !== projectId) throw taskError("任务不存在或不属于当前工程", 404);
+      return task;
+    });
+    const now = Date.now();
+    const members = dispatchMembers(now).filter(m => m.kind !== "mcp" && !m.hiddenCard);
+    const current = new Set(members.map(m => m.id));
+    if (addedMembers.some(id => !current.has(id))) throw taskError("新增成员不在当前成员池内");
+    // Optional short-lived subscription counters are scoped to this preview.
+    // Always apply them to the member copy; memberPolicy still enforces manual blocks.
+    if (!Array.isArray(quotaSnapshots) || quotaSnapshots.length > members.length) throw taskError("额度快照无效");
+    const supplied = new Set();
+    const snapshotFields = new Set(["memberId", "quotaRemainPct", "daysToExpiry"]);
+    for (const row of quotaSnapshots) {
+      const fields = row && typeof row === "object" && !Array.isArray(row) ? Object.keys(row) : [];
+      if (fields.length !== snapshotFields.size || fields.some(key => !snapshotFields.has(key))) {
+        throw taskError("额度快照仅允许 memberId、quotaRemainPct、daysToExpiry，且三项均必填");
+      }
+      const m = members.find(m => m.id === row.memberId);
+      if (!m) throw taskError("额度快照成员不存在或不在当前成员池内");
+      if (supplied.has(m.id)) throw taskError("额度快照成员不可重复");
+      if (!Number.isFinite(row.quotaRemainPct) || row.quotaRemainPct < 0 || row.quotaRemainPct > 100) {
+        throw taskError("quotaRemainPct 必须是 0–100 的数值百分比");
+      }
+      if (!Number.isFinite(row.daysToExpiry) || row.daysToExpiry < 0) {
+        throw taskError("daysToExpiry 必须是不小于 0 的数值天数");
+      }
+      supplied.add(m.id);
+      Object.assign(m, { quotaRemainPct: row.quotaRemainPct, daysToExpiry: row.daysToExpiry });
+    }
+    const loads = new Map();
+    for (const t of tasks.values()) {
+      if (t.status !== "running") continue;
+      const id = t.assigneeRef?.id || t.assignee;
+      loads.set(id, (loads.get(id) || 0) + 1);
+    }
+    for (const m of members) m.queueLoad = loads.get(m.id) || 0;
+    const removedMembers = pendingTasks.map(t => t.assigneeRef?.id || t.assignee)
+      .filter(id => id && !current.has(id));
+    return buildPoolRebalance({ triggerEvent, members, addedMembers, removedMembers, pendingTasks,
+      now, profile: secretary.memory.getBehaviorProfile() });
+  }
+
   function getModelAffinity(projectId, { taskId = "" } = {}) {
     if (!projects.has(projectId)) throw taskError(`工程不存在: ${projectId}`, 404);
     if (taskId) {
       const target = tasks.get(taskId);
       if (!target || target.projectId !== projectId) throw taskError(`任务不存在或不属于当前工程: ${taskId}`, 404);
     }
+    const now = Date.now();
+    const decoratedMembers = dispatchMembers(now);
     return buildModelAffinity({
       projectId,
       taskId,
       tasks: [...tasks.values()],
-      members: memberRegistry.list(),
+      members: decoratedMembers, now, profile: secretary.memory.getBehaviorProfile(),
       getTaskCost: tokenLedger.getTaskCost,
     });
   }
@@ -515,6 +1643,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
     const hasUnmetDeps = dependsOn.some((d) => tasks.get(d)?.status !== "done");
     const initialStatus = input.status || (hasUnmetDeps ? "blocked" : "draft");
+    const { taskDifficulty, taskDirection } = taskScoring(input);
     const assignedMember = input.assignee ? resolveMemberRef(input.assignee) : null;
 
     const task = {
@@ -525,6 +1654,8 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       title: String(input.title || "").trim() || "未命名任务",
       status: initialStatus,
       dependsOn,
+      difficulty: taskDifficulty,
+      direction: taskDirection,
       contract: {
         goal: String(input.contract?.goal || input.goal || ""),
         nonGoals: input.contract?.nonGoals || [],
@@ -532,6 +1663,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         forbiddenPaths: input.contract?.forbiddenPaths || [],
         contextFiles: input.contract?.contextFiles || [],
         verifyCommands: input.contract?.verifyCommands || [],
+        verificationPolicy: input.contract?.verificationPolicy || "layered",
       },
       assignee: assignedMember ? assignedMember.id : (input.assignee || null),
       assigneeRef: memberSnapshot(assignedMember),
@@ -559,6 +1691,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw Object.assign(new Error("任务更新载荷必须为 JSON 对象"), { statusCode: 400 });
+    }
+    if (input.mode !== undefined || input.runMode !== undefined) {
+      throw taskError("请在新建运行时指定模式，禁止通过任务编辑切换模式", 409);
     }
     if (input.id !== undefined && String(input.id) !== task.id) {
       throw Object.assign(new Error("不允许修改任务 id"), { statusCode: 400 });
@@ -625,11 +1760,13 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       forbiddenPaths: Array.isArray(currentContract.forbiddenPaths) ? [...currentContract.forbiddenPaths] : [],
       contextFiles: Array.isArray(currentContract.contextFiles) ? [...currentContract.contextFiles] : [],
       verifyCommands: Array.isArray(currentContract.verifyCommands) ? [...currentContract.verifyCommands] : [],
+      verificationPolicy: VERIFICATION_POLICIES.has(currentContract.verificationPolicy) ? currentContract.verificationPolicy : "layered",
     };
     if (input.goal !== undefined) nextContract.goal = String(input.goal ?? "").trim();
     if (input.contract !== undefined) {
       validateContract(input.contract);
       if (input.contract.goal !== undefined) nextContract.goal = String(input.contract.goal ?? "").trim();
+      if (input.contract.verificationPolicy !== undefined) nextContract.verificationPolicy = input.contract.verificationPolicy;
       for (const key of CONTRACT_LIST_FIELDS) {
         if (input.contract[key] === undefined) continue;
         nextContract[key] = normalizeStringList(input.contract[key]);
@@ -777,16 +1914,100 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     };
   }
 
+  // A rework may reuse the same worktree and run. Bind feedback to the
+  // reviewed revision before the transition replaces the evidence snapshot.
+  function reviewTraceRef(task) {
+    const ref = task.evidence?.reviewBrief?.traceRef;
+    if (ref?.taskId === task.id && ref.projectId === task.projectId &&
+        ref.runId === (task.activeRunId || task.runs?.at(-1)?.id || "") &&
+        task.evidence.reviewBriefReworkId === (task.lastRework?.id || "")) return ref;
+  }
+
+  // Only the dedicated approval and merge paths can grant completion.
+  const completionDecision = Symbol("completion");
+  const subtreeBatchToken = Symbol("subtree_batch_dispatch");
+  const directTrustMergeToken = Symbol("direct_trust_merge");
+  const directTrustInFlight = new Map(); // taskId -> Promise
+  const directTrustBlockedHead = new Map(); // taskId -> headCommit
+  const directTrustTimers = new Set();
+  let orchestratorDisposed = false;
+  let subtreeRunner = null;
+  const dispatchPipeline = createDispatchPipeline({
+    lanes: dispatchLanes,
+    getProject: id => projects.get(id),
+    getTask: id => tasks.get(id),
+    dispatch(task, memberId) {
+      if (!isGitRepository(projects.get(task.projectId)?.rootPath)) throw taskError("泳道派工需要 Git 工程");
+      if (subtreeRunner?.findBatchForTask(task.id)) throw taskError("任务已由顺序批次托管", 409);
+      return dispatchTaskToMember(task.id, {
+        memberId, mode: "develop", runMode: "normal", [subtreeBatchToken]: true,
+      });
+    },
+    onReview(task) {
+      directTrustBlockedHead.delete(task.id);
+      scheduleDirectTrustAutoMerge(task.id, "pipeline_resume");
+    },
+    onChange(lane, action) {
+      const event = { type: "dispatch_pipeline.updated", projectId: lane.projectId, laneId: lane.id, action };
+      persist(event);
+      onEvent?.(event.type, { ...event, lane });
+    },
+  });
+
+  // 「完成AI」标注规则：仅由大节点顺序批次完成（M2 托管或 M1 批次内验收/合并）的任务写入；普通单独派工保持原「已完成」。
+  function applyCompletionAnnotation(task, { batchId = "", approvalMode = "", headCommit = "" } = {}) {
+    if (!task || task.status === "done") return;
+    const linkedBatch = batchId || subtreeRunner?.findBatchForTask(task.id)?.id || "";
+    if (!linkedBatch) return;
+    const run = task.runs.find(r => r.id === task.activeRunId) || task.runs.at(-1) || null;
+    const member = (task.assignee && resolveMemberRef(task.assignee)) || (run?.clientId ? resolveMemberRef(run.clientId) : null);
+    const memberName = task.assigneeRef?.name || task.supervision?.memberName || member?.name || task.assignee || run?.clientId || "";
+    task.completionSource = "ai";
+    task.completionMeta = {
+      memberId: member?.id || task.assignee || "",
+      memberName: String(memberName || "").replace(/^@/, ""),
+      memberBrand: member?.brand || task.assigneeRef?.brand || "",
+      batchId: linkedBatch,
+      approvalMode: approvalMode || "manual_review",
+      completedAt: new Date().toISOString(),
+      headCommit: headCommit || task.evidence?.headCommit || "",
+    };
+  }
+
   function transitionTask(taskId, nextStatus, context = {}) {
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
 
+    if (nextStatus === "done") {
+      if (context[completionDecision] !== true) {
+        throw taskError("请通过用户验收或合并入口完成任务，通用接口不接受 crazy_quorum", 403);
+      }
+      guardReviewedCommit(task);
+    }
+    if (nextStatus === "pending_review" && task.supervision?.managed && task.supervision.git) {
+      if (!task.evidence?.commitVerified) throw taskError("执行中，等待本轮有效提交", 409);
+      guardReviewedCommit(task);
+    }
+    const approval = nextStatus === "done" && context.confirmedBy === "user" && reviewTraceRef(task);
     const res = stateMachine.transition(task, nextStatus, context);
     if (!res.ok) {
       throw Object.assign(new Error(res.error), { statusCode: 409 });
     }
     if (res.deduped) return { task, deduped: true, unlocked: [] };
     taskSupervisor.onTransition(task, res.from, context);
+    // Rejecting without redelivery still starts a new review round.
+    if (nextStatus === "running" && context.rejected && task.evidence?.commitVerified) {
+      directTrustBlockedHead.delete(task.id);
+      const run = task.runs.find(r => r.id === task.activeRunId);
+      if (run && task.supervision) {
+        task.supervision.managed = true;
+        if (run.delivery) delete run.delivery.reportHead;
+        monitorAttempt(task, run);
+      }
+    }
+    if (!["running", "waiting_user", "pending_review"].includes(nextStatus) ||
+        (nextStatus === "pending_review" && !task.evidence?.commitVerified)) commitMonitor.stop(task.id);
+    if (approval) secretary.trace.feedbackFor(approval, "approved", "task_approved");
 
     let unlocked = [];
     let dominoUnlocked = [];
@@ -806,6 +2027,8 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     persist({
       type: "task.transition",
       taskId,
+      runId: task.activeRunId || null,
+      mode: currentRun(task)?.mode || "normal",
       from: res.from,
       to: res.to,
       unlocked,
@@ -822,37 +2045,99 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         triggeredAt: new Date().toISOString(),
       });
     }
-    // P6.3：仅追加送审预检 hook；不改动既有返工/合入状态机与审批逻辑。
-    try { prereviewProbe.onTransition(task, res.from, res.to); } catch {}
+    // 复用 P6.3 预检，只有直接信任泳道需要先执行全量验收。
+    if (res.to === "pending_review" && dispatchPipeline.active(taskId) && getApprovalPolicy() === "direct_trust") {
+      // 泳道先验收本轮开发成果，再触发预检，避免预检回调抢先发布。
+      scheduleDirectTrustAutoMerge(taskId, "pipeline_review");
+    } else {
+      try { prereviewProbe.onTransition(task, res.from, res.to); } catch {}
+    }
+    if (["failed", "verify_failed", "merge_conflict", "cancelled", "disconnected"].includes(res.to) ||
+        (res.to === "ready" && res.from !== "draft")) dispatchPipeline.block(taskId, res.to);
+    try { subtreeRunner?.notifyTaskTransition(task.id, res.to, context); } catch {}
+    // The previous transition is durable. Include the dequeue in the next
+    // dispatch snapshot, without leaving a crash window with no queued run.
+    try {
+      withSnapshotBatch(() => guiSessionScheduler?.notifyTaskTransition(task.id, res.to));
+    } catch {}
     return { task, deduped: false, unlocked, dominoUnlocked };
+  }
+
+  function dispatchMode(task, { mode, runMode }, existing = currentRun(task)) {
+    // develop/discuss describe chat, independently of the run's execution mode.
+    const explicit = ["develop", "discuss"].includes(mode) ? undefined : mode;
+    const requested = runMode === undefined ? explicit : runMode;
+    if ((requested !== undefined && !["normal", "crazy"].includes(requested)) ||
+        (explicit !== undefined && requested !== explicit)) throw taskError("非法运行模式");
+    const selected = requested ?? existing?.mode ?? "normal";
+    const active = currentRun(task);
+    if (active && !["ready", "failed", "draft"].includes(task.status) &&
+        selected !== (active.mode ?? "normal")) throw taskError("运行期间禁止切换模式", 409);
+    return selected;
   }
 
   function dispatchWorktreeRun(
     taskId,
-    { clientId, branch, worktreePath, spawnCommand, spawnArgs = [], spawnEnv = {} } = {},
-    managed = false
+    { clientId, branch, worktreePath, spawnCommand, spawnArgs = [], spawnEnv = {}, mode, runMode, baseRefOverride = "" } = {},
+    managed = false, prepared = null
   ) {
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const proj = projects.get(task.projectId);
     if (!proj) throw Object.assign(new Error(`工程不存在: ${task.projectId}`), { statusCode: 404 });
+    // Resolve and reject before creating a worktree, run, or changing task state.
+    const assigneeMember = assertMemberEnabled(
+      resolveMemberRef(clientId) || (task.assignee ? resolveMemberRef(task.assignee) : null)
+    );
 
+    const selectedMode = dispatchMode(task, { mode, runMode });
+    if (!["ready", "failed", "verify_failed", "pending_review", "merge_conflict", "disconnected", "waiting_user"].includes(task.status)) {
+      throw taskError("当前任务状态不可新建运行", 409);
+    }
+    if (baseRefOverride && !/^[0-9a-f]{40}$/i.test(String(baseRefOverride))) {
+      throw taskError("链式基线参数无效（仅接受完整 40 位 commit 哈希）", 400);
+    }
     const attempt = (task.runs?.length || 0) + 1;
-    const runId = `run_${String(attempt).padStart(2, "0")}`;
+    const crazy = selectedMode === "crazy";
+    // Unlike task-local normal IDs, a sandbox ID must be unique in the repository.
+    const runId = crazy ? "run_" + crypto.randomUUID() : `run_${String(attempt).padStart(2, "0")}`;
     const safeSlug = task.id.replace(/[^a-zA-Z0-9._-]/g, "-");
-    const runBranch = branch || `td/${safeSlug}-r${attempt}`;
+    const useGitWorktree = !!prepared || isGitRepository(proj.rootPath);
+    if (crazy && !useGitWorktree) throw taskError("crazy 模式需要隔离 Git 工作区", 409);
+    const prefix = useGitWorktree ? "td" : "creative";
+    const runBranch = branch || (crazy ? "crazy/" + runId : `${prefix}/${safeSlug}-r${attempt}`);
+    if (typeof runBranch !== "string" || (crazy
+      ? !isCrazyBranch(runBranch, runId) || runBranch === proj.defaultBranch
+      : runBranch.startsWith("crazy/"))) {
+      throw taskError("运行模式与 crazy 沙箱分支不匹配", 409);
+    }
     const runWtPath =
       worktreePath ||
-      path.join(proj.rootPath, ".td-worktrees", `${safeSlug}-r${attempt}`);
+      (useGitWorktree
+        ? path.join(proj.rootPath, ".td-worktrees", `${safeSlug}-r${attempt}`)
+        : path.join(proj.rootPath, ".projectshow", "sandboxes", `${safeSlug}-r${attempt}`));
 
-    const wt = createWorktree(proj.rootPath, {
-      branch: runBranch,
-      worktreePath: runWtPath,
-      baseRef: proj.defaultBranch || "HEAD",
-    });
+    if (prepared && (prepared.branch !== runBranch || prepared.worktreePath !== runWtPath)) {
+      throw taskError("预备工作区与本轮任务不匹配", 409);
+    }
+    const config = { branch: runBranch, worktreePath: runWtPath,
+      baseRef: baseRefOverride || proj.defaultBranch || "HEAD",
+      initialCheckpoint: { taskId: task.id, runId, seq: 1 } };
+    const wt = useGitWorktree
+      ? (prepared ? finishWorktree(config, prepared) : createWorktree(proj.rootPath, config))
+      : createCreativeSandbox(proj.rootPath, {
+          taskId: task.id,
+          runId,
+          branch: runBranch,
+          sandboxPath: runWtPath,
+        });
     if (!wt.ok) throw Object.assign(new Error(wt.error), { statusCode: 500 });
 
-    const cp = createCheckpoint(wt.worktreePath, { taskId: task.id, runId, seq: 1 });
+    if (prepared && !wt.checkpoint?.ok) throw taskError("初始检查点创建失败", 500);
+    const sandboxMode = useGitWorktree ? "git_worktree" : "creative_sandbox";
+    const cp = useGitWorktree
+      ? wt.checkpoint
+      : createCreativeCheckpoint(wt.worktreePath, { taskId: task.id, runId, seq: 1 });
     let procInfo = null;
     if (spawnCommand) {
       procInfo = cliRunner.spawnManaged({
@@ -865,13 +2150,14 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       });
     }
 
-    const assigneeMember = resolveMemberRef(clientId) || (task.assignee ? resolveMemberRef(task.assignee) : null);
     const runClientId = assigneeMember ? assigneeMember.id : (clientId || task.assignee || "unassigned");
 
     const run = {
       id: runId,
+      mode: selectedMode,
       attempt,
       clientId: runClientId,
+      sandboxMode,
       branch: wt.branch,
       worktreePath: wt.worktreePath,
       baseCommit: wt.baseCommit,
@@ -881,6 +2167,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       startedAt: new Date().toISOString(),
     };
 
+    lockRunMode(run);
     task.assignee = runClientId;
     task.assigneeRef = memberSnapshot(assigneeMember) || task.assigneeRef || null;
     task.activeRunId = runId;
@@ -888,6 +2175,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
     const tr = transitionTask(task.id, "running", { runId });
     taskSupervisor.start(task, run, assigneeMember?.name || runClientId, managed);
+    monitorAttempt(task, run, run.baseCommit);
     const displayName = assigneeMember ? `@${assigneeMember.name}` : runClientId;
     const dispatchedMessage = appendChatMessage({
       projectId: task.projectId,
@@ -907,7 +2195,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     });
     onEvent?.("task.dispatched", { projectId: task.projectId, task: tr.task, run, message: dispatchedMessage });
     try {
-      const snap = workspaceTelemetry.watchProject(task.projectId);
+      const snap = workspaceTelemetry.watchProject(task.projectId, { deferSample: managed });
       if (snap) onEvent?.("workspace.telemetry", snap);
     } catch {}
     return { task: tr.task, run, message: dispatchedMessage };
@@ -928,8 +2216,18 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         statusCode: 404,
       });
     }
+    assertMemberEnabled(member);
+    if (!snapshotDepth && !task.runs?.length && ["draft", "ready"].includes(task.status) && member.kind !== "mcp") {
+      const project = projects.get(task.projectId);
+      if (project && workspaceAvailable(project)) checkouts.warm(project.rootPath, project.defaultBranch || "HEAD");
+    }
     if (task.assignee === member.id) {
       return { ok: true, unchanged: true, task, assignee: memberSnapshot(member), member };
+    }
+    // A binding change is not a dispatch. Release the previous member’s
+    // queue entry, keeping any new entry already reserved by prepareDispatch.
+    if (guiSessionQueue.some(q => q.taskId === taskId && q.memberId !== member.id)) {
+      guiSessionScheduler.cancelQueued(taskId);
     }
     task.assignee = member.id;
     task.assigneeRef = memberSnapshot(member);
@@ -962,11 +2260,13 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
   /** 取消任务分配（存在进行中的 run 时拒绝，避免执行者悬空） */
   function unassignTask(taskId, { assignedBy = "user" } = {}) {
+    if (inCheckout.has(taskId)) inCheckout.get(taskId).cancelled = true;
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     if (["running", "waiting_user", "disconnected"].includes(task.status)) {
       throw Object.assign(new Error("任务存在进行中的执行 run，请先收回/结束后再取消分配"), { statusCode: 409 });
     }
+    try { guiSessionScheduler?.cancelQueued(taskId); } catch {}
     if (!task.assignee) return { ok: true, unchanged: true, task };
     const prevName = task.assigneeRef?.name || task.assignee;
     task.assignee = null;
@@ -1022,6 +2322,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       throw Object.assign(new Error(`工程不存在: ${cleanProjId}`), { statusCode: 404 });
     }
     const member = resolveMemberRef(cleanClient);
+    assertMemberEnabled(member);
     const readyTasks = [...tasks.values()].filter(
       (t) => t.status === "ready" && !t.supervision?.fuse && (!cleanProjId || t.projectId === cleanProjId)
     );
@@ -1112,6 +2413,10 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       },
       contextFiles,
       predecessors,
+      approvalPolicy: getApprovalPolicy(),
+      directTrustSelfMerge: getApprovalPolicy() === "direct_trust",
+      workspaceToolEndpoint: "/api/workspace/tools",
+      workspaceTools: workspaceToolRegistry.list(),
     };
   }
 
@@ -1120,6 +2425,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
   function buildTaskDispatchPrompt(task, project, run) {
     const allowed = (task.contract?.allowedPaths || []).join(", ") || "（未限制，但仍严禁越出工作区）";
     const verify = (task.contract?.verifyCommands || []).join(" && ") || "npm test";
+    const isDirectTrust = getApprovalPolicy() === "direct_trust";
     const rework = task.lastRework && (!run || !task.lastRework.runId || task.lastRework.runId === run.id)
       ? task.lastRework
       : null;
@@ -1131,6 +2437,11 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
           "请在保留当前隔离工作区历史改动的基础上定向修正，并重新执行验收命令。",
         ].filter(Boolean)
       : [];
+    const completionDirective = (task.kind || "code") === "code" && run
+      ? (isDirectTrust
+          ? `【审批模式：直接信任（持续生效）】完成修改后，请先在本轮隔离工作区自行执行验收测试（${verify}），确认全部通过后在隔离分支用 git commit 提交任务范围内的代码（禁止提交无关/越界文件、禁止空提交、禁止推送远端）。提交后可直接调用 MCP 工具 td_direct_trust_complete（或等待 ProjectShow 自动复验），通过验证后将自动合并至主分支并标注任务为完成；若测试失败、命中密钥或存在冲突，将自动拦截并转入审批中心处理。`
+          : "完成修改并验证后，在本轮隔离分支用 git commit 提交任务范围内的代码，汇报提交哈希与测试结果。不要推送、合并、提交无关文件或创建空提交。")
+      : "";
     return [
       `【ProjectShow 派工】任务「${task.title}」（${task.id}）`,
       `目标：${task.contract?.goal || task.title}`,
@@ -1138,17 +2449,240 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       run ? `隔离工作区：${run.worktreePath}（分支 ${run.branch}）` : "",
       `允许改动范围：${allowed}`,
       `验收命令：${verify}`,
+      `受限工作区工具：${WORKSPACE_TOOL_NAMES.join("、")}（schema 见任务上下文 workspaceTools）`,
       ...reworkLines,
+      completionDirective,
       "要求：严格在工作区内实现任务，完成后简要汇报改动文件、执行过的验证命令与结果；禁止修改工作区外任何文件。",
     ].filter(Boolean).join("\n");
   }
 
+  // A GUI window is shared across conversations. Only a final report tied to
+  // this send and corroborated by this attempt's worktree may finish code work.
+  function guiCodeReceipt(task, run, prompt) {
+    const marker = "PS-DONE-" + crypto.randomUUID();
+    const instruction = "仅在完成本轮代码修改、验证和 Git 提交后，在成果报告末尾另起一行原样输出 " + marker +
+      " 。排队、计划、进度、提问或未执行时不要输出此标记。";
+    const fullPrompt = prompt + "\n" + instruction;
+    const start = getHeadCommit(run.worktreePath);
+    return {
+      prompt: fullPrompt,
+      accept(text) {
+        if (task.activeRunId !== run.id || !task.runs.includes(run)) return "";
+        const lines = String(text || "").trim().split(/\r?\n/);
+        if (lines.pop()?.trim() !== marker) return "";
+        const report = evaluateGuiReplyCompletion(lines.join("\n"), { prompt: fullPrompt });
+        if (!report.isTaskCompleted || report.cleanedText.includes(marker)) return "";
+        try {
+          if (!inspectTaskCommit(projects.get(task.projectId)?.rootPath, { ...run, commitBase: start }, task.contract).ready) return "";
+        } catch { return ""; }
+        return report.cleanedText;
+      },
+    };
+  }
+
   const activeTaskDeliveries = new Map(); // taskId -> { controller, runId, stopped, reason }
 
+  const submitWorktree = createWorktreeSubmit({
+    getTask: id => tasks.get(id), getProject: id => projects.get(id),
+    getVerificationOptions: task => verificationOptionsForTask(task),
+    busy: id => activeTaskDeliveries.has(id), audit: persist,
+  });
+
+  const commitMonitor = createCommitMonitor({
+    ...commitPolling,
+    current: taskSupervisor.isCurrent,
+    rootFor: task => projects.get(task.projectId)?.rootPath,
+    executorBusy(task) {
+      const delivery = activeTaskDeliveries.get(task.id);
+      return !!delivery && !(delivery.gui && delivery.sent);
+    },
+    onUpdate(task) {
+      if (task.supervision?.git?.state === "blocked" && dispatchPipeline.active(task.id)) {
+        blockPipelineScope(task);
+      }
+      persist();
+      onEvent?.("task.updated", { task });
+    },
+    onChanged(task, run) {
+      directTrustBlockedHead.delete(task.id);
+      transitionTask(task.id, "running", { runId: run.id });
+      task.evidence = null;
+      task.supervision.phase = "awaiting_commit";
+      persist({ type: "task.commit_changed", taskId: task.id, runId: run.id });
+    },
+    onReady(task, run, scope) {
+      // End only the local GUI read, never the worker or its Git process.
+      const delivery = activeTaskDeliveries.get(task.id);
+      if (delivery?.gui) {
+        delivery.stopped = true;
+        delivery.controller.abort();
+        activeTaskDeliveries.delete(task.id);
+      }
+      const { attemptId, memberName } = task.supervision;
+      const summary = "已核验隔离分支提交 " + scope.headCommit.slice(0, 10) + "，共 " +
+        scope.changedFiles.length + " 个文件，工作区干净。";
+      task.evidence = { ...scope, attemptId, runId: run.id, commitVerified: true, summary,
+        verifiedAt: new Date().toISOString() };
+      run.delivery = { ...run.delivery, attemptId, channel: run.delivery?.channel || (delivery?.gui ? "gui_bridge" : "git"),
+        awaitingCommit: false, headCommit: scope.headCommit, reconciled: true, finishedAt: new Date().toISOString() };
+      // A commit alone is a handoff for human review, never a synthetic reply.
+      taskSupervisor.feedback(task, summary, memberName);
+      const event = { taskId: task.id, projectId: task.projectId, runId: run.id, attemptId,
+        headCommit: scope.headCommit, status: task.status };
+      const message = appendChatMessage({ ...event, role: "system", sender: "ProjectShow", channel: "git", text: summary });
+      persist({ type: "task.commit_verified", ...event });
+      onEvent?.("task.delivery", { ...event, message, ok: true });
+    },
+  });
+
+  function monitorAttempt(task, run, start = getHeadCommit(run.worktreePath)) {
+    if ((task.kind || "code") !== "code") return;
+    run.commitBase = start;
+    task.evidence = null;
+    delete task.recovered;
+    commitMonitor.watch(task, run);
+  }
+
+  function guardReviewedCommit(task) {
+    if (!task?.evidence?.commitVerified) return;
+    const run = task.runs.find(r => r.id === task.activeRunId);
+    let result;
+    try { result = run && inspectTaskCommit(projects.get(task.projectId)?.rootPath, run, task.contract); }
+    catch { throw taskError("送审后的分支或工作区已变化，请等待重新核验", 409); }
+    if (!result?.ready || run.id !== task.evidence.runId || result.scope.headCommit !== task.evidence.headCommit ||
+        task.evidence.attemptId !== task.supervision?.attemptId) {
+      throw taskError("送审后的提交或工作区已变化，请等待重新核验", 409);
+    }
+  }
+
+  function verificationOptionsForTask(task, { forceFull = false } = {}) {
+    if (!task) return { requireFull: true, reason: "missing_task" };
+    if (forceFull) return { requireFull: true, reason: "manual_full" };
+    if (task.contract?.verificationPolicy === "always_full") {
+      return { requireFull: true, reason: "contract_always_full" };
+    }
+    const projectTasks = [...tasks.values()].filter(item =>
+      item.projectId === task.projectId && item.status !== "cancelled");
+    if (projectTasks.some(item => item.parentId === task.id)) {
+      return { requireFull: true, reason: "phase_node", phaseId: task.id };
+    }
+    const parent = task.parentId ? tasks.get(task.parentId) : null;
+    if (parent && parent.projectId === task.projectId && parent.status !== "cancelled") {
+      const siblings = projectTasks.filter(item => item.parentId === parent.id);
+      if (siblings.length && siblings.every(item => item.id === task.id || item.status === "done")) {
+        return { requireFull: true, reason: "phase_gate", phaseId: parent.id, phaseTitle: parent.title || parent.id };
+      }
+    }
+    return { requireFull: false, reason: "leaf_targeted" };
+  }
+
   /** 真正把任务推送给目标 AI：L3 CLI 在隔离 worktree 内执行、L1 GUI 无切窗推送、L4 API 直连 */
+  async function maybeBuildChannelRecovery({ projectId, task = null, member = null, result = null, prompt = "" } = {}) {
+    if (!result || (result.ok && !result.needsAccessibility && result.delivery !== "needs_accessibility")) return null;
+    const faultCategory = classifyChannelFault(result);
+    if (!faultCategory) return null;
+    try {
+      return await secretary.proposeChannelRecovery({
+        faultCategory,
+        error: result.error || (result.needsAccessibility ? "需要系统辅助功能授权" : ""),
+        failedMember: member,
+        projectId: projectId || task?.projectId || null,
+        taskId: task?.id || null,
+        task,
+        originalPrompt: prompt,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** T6: 跨端异构交接压缩节点（GUI/CLI/API 跨通道切换时通过 1.7B 压缩生成 v2.handoff_digest） */
+  async function handoffTaskToMember(
+    taskId,
+    { targetMemberRef = "", rawUpstream = "", extraConstraints = [], thinkingLevel = "", dispatch = false } = {}
+  ) {
+    const task = tasks.get(taskId);
+    if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
+    const targetMember = resolveMemberRef(targetMemberRef);
+    if (!targetMember) throw Object.assign(new Error(`目标成员不存在: ${targetMemberRef || "空"}`), { statusCode: 404 });
+    assertMemberEnabled(targetMember);
+    if (targetMember.kind === "mcp") {
+      throw Object.assign(new Error("L2 MCP 工具通道不支持作为跨端接力执行目标"), { statusCode: 400 });
+    }
+    const project = projects.get(task.projectId) || null;
+    const lastRun = (task.runs || [])[task.runs.length - 1] || null;
+    const prevMember = task.assigneeRef?.id ? memberRegistry.get(task.assigneeRef.id) : null;
+    const sourceChannel = prevMember?.kind || task.assigneeRef?.kind || (lastRun?.delivery?.channel?.startsWith("gui") ? "gui" : lastRun?.delivery?.channel?.startsWith("api") ? "api" : "cli");
+    const targetChannel = targetMember.kind;
+    const upstreamText = rawUpstream || task.lastSummary || task.contract?.goal || task.title;
+    const constraints = [
+      ...(task.contract?.allowedPaths?.length ? [`仅允许改动路径：${task.contract.allowedPaths.join(", ")}`] : []),
+      ...(task.contract?.forbiddenPaths?.length ? [`严禁改动路径：${task.contract.forbiddenPaths.join(", ")}`] : []),
+      ...(Array.isArray(extraConstraints) ? extraConstraints : []),
+    ];
+
+    const compressed = await secretary.compressCrossChannelHandoff({
+      sourceChannel,
+      targetChannel,
+      rawUpstream: upstreamText,
+      goal: task.contract?.goal || task.title,
+      constraints,
+      files: task.evidence?.changedFiles || [],
+      verifyCommands: task.contract?.verifyCommands || [],
+      project,
+      task,
+    });
+
+    task.lastHandoff = {
+      ...compressed.digest,
+      traceRef: compressed.traceRef,
+      engine: compressed.engine,
+      targetMemberId: targetMember.id,
+      createdAt: new Date().toISOString(),
+    };
+    task.updatedAt = task.lastHandoff.createdAt;
+    persist({
+      type: "task.handoff_compressed",
+      projectId: task.projectId,
+      taskId: task.id,
+      sourceChannel: compressed.digest.sourceChannel,
+      targetChannel: compressed.digest.targetChannel,
+      targetMemberId: targetMember.id,
+      engine: compressed.engine,
+    });
+    onEvent?.("task.handoff_compressed", {
+      projectId: task.projectId,
+      taskId: task.id,
+      targetMemberId: targetMember.id,
+      engine: compressed.engine,
+      handoffDigest: compressed.digest,
+    });
+
+    const dispatched = dispatch
+      ? dispatchTaskToMember(task.id, { memberId: targetMember.id, thinkingLevel: thinkingLevel || undefined })
+      : null;
+
+    return {
+      ok: true,
+      task,
+      sourceChannel: compressed.digest.sourceChannel,
+      targetChannel: compressed.digest.targetChannel,
+      engine: compressed.engine,
+      handoffDigest: compressed.digest,
+      promptBlock: compressed.promptBlock,
+      dispatched,
+    };
+  }
+
   async function deliverTaskToMember(task, member, run, { mode = "develop", attemptId } = {}) {
+    assertMemberEnabled(memberRegistry.get(member?.id) || member);
     const started = Date.now();
-    const prompt = buildTaskDispatchPrompt(task, projects.get(task.projectId), run);
+    const basePrompt = buildTaskDispatchPrompt(task, projects.get(task.projectId), run);
+    const handoffBlock = task.lastHandoff?.targetMemberId === member.id && task.lastHandoff.targetChannel === member.kind && !basePrompt.includes("【跨端接力压缩摘要")
+      ? formatHandoffPromptBlock(task.lastHandoff)
+      : "";
+    const handoffRef = handoffBlock && task.lastHandoff.traceRef;
+    const prompt = handoffBlock ? `${handoffBlock}\n\n${basePrompt}` : basePrompt;
     const prevDelivery = activeTaskDeliveries.get(task.id);
     if (prevDelivery) {
       prevDelivery.stopped = true;
@@ -1158,18 +2692,94 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const deliveryCtx = { controller, runId: run.id, stopped: false, reason: "", memberId: member.id };
     activeTaskDeliveries.set(task.id, deliveryCtx);
 
+    let receipt;
     async function pushGui() {
-      activeGuiWatchers.get(member.id)?.abort();
-      const sent = await pushToGuiClient(member, {
-        prompt, autoSend: true, waitForReply: true, dryRun: dryRunLaunch,
-        timeoutMs: 90_000, signal: controller.signal,
-      });
-      if (!sent.ok || !awaitingGuiReply(sent.delivery) || sent.delivery === "ax_pasted_only" ||
-          deliveryCtx.stopped || (attemptId && !taskSupervisor.isCurrent(task, attemptId))) return sent;
-      taskSupervisor.finish(task, sent, member.name);
-      persist();
-      const reply = await watchGuiResult(member, prompt, controller.signal);
-      if (!reply) return { ok: false, error: "等待 GUI 完整回复超时" };
+      deliveryCtx.gui = true;
+      const startedAt = performance.now();
+      const isCurrent = () => !deliveryCtx.stopped && !run.stoppedAt && task.activeRunId === run.id &&
+        taskSupervisor.isCurrent(task, attemptId) && task.supervision.phase !== "returned" &&
+        ["running", "waiting_user", "disconnected"].includes(task.status);
+      for (const [k, w] of activeGuiWatchers) {
+        if (k.startsWith(`task:${task.id}:`)) { try { w.abort(); } catch {} activeGuiWatchers.delete(k); }
+      }
+      if ((task.kind || "code") === "code") receipt = guiCodeReceipt(task, run, prompt);
+      const guiPrompt = receipt?.prompt || prompt;
+      const liveMember = memberRegistry.get(member.id) || member;
+      const supportsMultiWindow = liveMember.supportsMultiWindowConcurrent === true;
+      const useSessionWindow = guiMultiWindow && member.kind === "gui" &&
+        (sendGuiTask === pushToGuiClient || Boolean(sendGuiSessionTask));
+      let sessionAnchor = "";
+      let usedWindowMode = "";
+      let bound = false;
+      let sent;
+      if (useSessionWindow) {
+        const prevGuiSession = run.delivery?.guiSession || task.supervision?.guiSession || null;
+        let windowMode = !supportsMultiWindow ? "primary" : (prevGuiSession?.anchorText ? "anchor" : "new");
+        sessionAnchor = windowMode === "anchor" && prevGuiSession?.anchorText
+          ? prevGuiSession.anchorText
+          : `PS-RUN:${task.id}:${run.id}:${String(attemptId || crypto.randomUUID()).replace(/-/g, "").slice(0, 12)}`;
+        usedWindowMode = windowMode;
+        const doSend = (mode, anchor) => (sendGuiSessionTask || pushToGuiSessionWindow)(member, {
+          prompt: `[${anchor}]\n\n${guiPrompt}`,
+          autoSend: true, windowMode: mode, sessionAnchor: anchor,
+          dryRun: dryRunLaunch, timeoutMs: 90_000, signal: controller.signal,
+        });
+        sent = await doSend(windowMode, sessionAnchor);
+        if (!sent.ok && windowMode === "anchor" && sent.errorCode === "window_not_found" && supportsMultiWindow && !deliveryCtx.stopped) {
+          windowMode = "new";
+          sessionAnchor = `PS-RUN:${task.id}:${run.id}:${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+          usedWindowMode = windowMode;
+          sent = await doSend(windowMode, sessionAnchor);
+        }
+        if (sent.ok && isCurrent()) {
+          const guiSession = {
+            bundleId: sent.bundleId || "", pid: sent.pid || null, appName: sent.appName || member.name,
+            bindingKind: "anchor_text", anchorText: sessionAnchor,
+            windowTitleAtBind: sent.windowTitle || "", windowMode: sent.windowMode || usedWindowMode,
+            boundAt: new Date().toISOString(), lastVerifiedAt: new Date().toISOString(),
+          };
+          run.delivery = { ...(run.delivery || {}), guiSession };
+          if (task.supervision) task.supervision.guiSession = guiSession;
+          bound = true;
+        }
+      } else {
+        sent = await sendGuiTask(member, {
+          prompt: guiPrompt, autoSend: true, waitForReply: true, dryRun: dryRunLaunch,
+          timeoutMs: 90_000, signal: controller.signal,
+        });
+      }
+      // Bind the window and publish its phase together before waiting for a reply.
+      // Immediate replies and paste-only exits must also retain the binding.
+      try {
+        if (!sent.ok || sent.delivery === "ax_pasted_only" || deliveryCtx.stopped ||
+            (attemptId && !taskSupervisor.isCurrent(task, attemptId))) return sent;
+        if (!awaitingGuiReply(sent.delivery) && !sent.suppressed && sent.completionCheck?.isTaskCompleted !== false) {
+          if (!receipt) return sent;
+          const report = receipt.accept(sent.reply);
+          if (report) return { ...sent, reply: report };
+        }
+        deliveryCtx.sent = true;
+        taskSupervisor.finish(task, { ok: true, delivery: "ax_pending_completion" }, member.name, attemptId);
+      } finally {
+        if (bound || deliveryCtx.sent) persist();
+      }
+      const sample = createGuiActivityProbe({ root: projects.get(task.projectId)?.rootPath, task, run, isCurrent });
+      let reply;
+      try {
+        reply = await watchGuiResult(member, guiPrompt, controller.signal, {
+          startedAt, sample, isCurrent, receipt, watcherKey: `task:${task.id}:${attemptId || run.id}`,
+          ...(useSessionWindow && sessionAnchor ? { sessionAnchor, allowPrimaryFallback: usedWindowMode === "primary" } : {}),
+        });
+      } catch (err) {
+        if (err.name !== "AbortError" && isCurrent()) throw err;
+        deliveryCtx.stopped = true;
+        return { ok: false, stopped: true };
+      }
+      if (!isCurrent()) {
+        deliveryCtx.stopped = true;
+        return { ok: false, stopped: true };
+      }
+      if (!reply) return { ok: false, timedOut: true, error: "等待 GUI 完整回复超时" };
       return { ok: true, reply: reply.text, delivery: "ax_replied" };
     }
 
@@ -1244,17 +2854,50 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     }
 
     const latencyMs = result.latencyMs || (Date.now() - started);
+    // A transport deadline is not an execution deadline. Stop reading the
+    // GUI, leave the worker running, and let the independent Git watch finish.
+    if (channel === "gui_bridge" && result.timedOut && task.supervision?.git) {
+      if (run.stoppedAt || !task.runs.includes(run) || task.status !== "running") return { ok: false, stale: true };
+      run.delivery = { ...(run.delivery || {}), attemptId, channel, timedOut: true, latencyMs, awaitingCommit: true };
+      task.supervision.phase = "awaiting_commit";
+      const event = { taskId: task.id, projectId: task.projectId, runId: run.id, attemptId, channel,
+        timedOut: true, awaitingCommit: true, status: task.status };
+      const message = appendChatMessage({ ...event, role: "system", sender: "ProjectShow",
+        text: "GUI 回传等待已结束，任务仍在执行。继续检查隔离分支，收到本轮有效提交后再送审。" });
+      persist({ type: "task.gui_timeout", ...event });
+      onEvent?.("task.delivery", { ...event, message });
+      onEvent?.("task.updated", { task });
+      return event;
+    }
     const replyText = result.ok ? String(result.reply || "").trim() : "";
     if (result.ok && !replyText && !awaitingGuiReply(result.delivery)) {
       result = { ...result, ok: false, error: "成员未返回成果正文" };
     }
+    const recoveryInfo = channel === "gui_bridge" && result.timedOut
+      ? secretary.createChannelRecoverySync({ projectId: task.projectId, taskId: task.id, task,
+          failedMember: member, faultCategory: "timeout", error: result.error, originalPrompt: prompt })
+      : await maybeBuildChannelRecovery({
+      projectId: task.projectId,
+      task,
+      member,
+      result,
+      prompt,
+    });
+    // Channel recovery is asynchronous. A retry or stop may have won the race.
+    if (deliveryCtx.stopped || run.stoppedAt || !taskSupervisor.isCurrent(task, attemptId)) {
+      return { ok: false, stale: true };
+    }
     run.delivery = {
+      ...(run.delivery || {}),
       attemptId,
       channel,
       ok: Boolean(result.ok),
       latencyMs,
       finishedAt: new Date().toISOString(),
       error: result.ok ? null : scrubSecrets(String(result.error || "")).slice(0, 300),
+      errorCode: result.errorCode || null,
+      ...(!result.ok && result.readyPrompt ? { readyPrompt: result.readyPrompt } : {}),
+      ...(recoveryInfo ? { channelRecovery: recoveryInfo.recovery, recoveryTurnId: recoveryInfo.turnId } : {}),
     };
     const message = appendChatMessage({
       projectId: task.projectId,
@@ -1270,8 +2913,22 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       latencyMs,
       delivery: result.delivery || null,
       text: result.ok ? replyText : `派工执行失败：${result.error || "未知错误"}`,
+      ...(recoveryInfo
+        ? {
+            secretaryCard: {
+              cardType: "channel_recovery_card",
+              turnId: recoveryInfo.turnId,
+              recovery: recoveryInfo.recovery,
+            },
+          }
+        : {}),
     });
-    const completion = taskSupervisor.finish(task, result, member.name);
+    secretary.trace.feedbackFor(handoffRef, result.ok ? "delivered" : "failed", "handoff_delivery");
+    if (result.ok && task.supervision?.git) {
+      run.delivery.awaitingCommit = true;
+      if (replyText) run.delivery.reportHead = getHeadCommit(run.worktreePath);
+    }
+    const completion = taskSupervisor.finish(task, result, member.name, attemptId);
     persist({
       type: "task.delivered",
       attemptId,
@@ -1282,6 +2939,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       ok: Boolean(result.ok),
       status: task.status,
       latencyMs,
+      ...(recoveryInfo ? { faultCategory: recoveryInfo.recovery.faultCategory } : {}),
     });
     onEvent?.("task.delivery", {
       attemptId,
@@ -1292,21 +2950,48 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       ok: Boolean(result.ok),
       status: task.status,
       message,
+      ...(recoveryInfo ? { channelRecovery: recoveryInfo.recovery, recoveryTurnId: recoveryInfo.turnId } : {}),
       completion,
     });
     return { ok: Boolean(result.ok), channel, latencyMs, reply: replyText, error: result.ok ? null : String(result.error || ""), completion };
   }
 
   /** 分配并真正派工：绑定执行者 → 确保隔离 worktree → 异步推送任务给 AI（HTTP 立即返回，结果走 SSE） */
-  function prepareDispatch(taskId, { memberId = "" } = {}) {
+  function prepareDispatch(taskId, options) {
+    if (inCheckout.has(taskId) && !Object.hasOwn(options, preparedTree)) throw taskError("任务正在准备工作区", 409);
+    return withSnapshotBatch(() => prepareDispatchSync(taskId, options), true);
+  }
+
+  function withSnapshotBatch(work, beforeDelivery = false) {
+    snapshotDepth++;
+    try {
+      return work();
+    } finally {
+      snapshotDepth--;
+      // Nested dispatches must flush before control reaches any executor.
+      if (snapshotPending && (beforeDelivery || !snapshotDepth)) saveSnapshot();
+    }
+  }
+
+  function prepareDispatchSync(taskId, options = {}) {
+    const { memberId = "", thinkingLevel, mode, runMode } = options;
+    const isBatchDispatch = options[subtreeBatchToken] === true;
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     if (task.status === "done" || task.status === "cancelled") {
       throw Object.assign(new Error(`任务「${task.title}」已${task.status === "done" ? "完成" : "取消"}，不可再派工`), { statusCode: 409 });
     }
-    const member = resolveMemberRef(memberId || task.assignee);
+    let member = resolveMemberRef(memberId || task.assignee);
     if (!member) {
       throw Object.assign(new Error(`成员不存在: ${String(memberId || task.assignee || "").trim() || "（空）"}`), { statusCode: 404 });
+    }
+    assertMemberEnabled(member);
+    if (member.kind === "api" && thinkingLevel !== undefined) {
+      const levels = ["none", "low", "medium", "high"];
+      if (!levels.includes(thinkingLevel) || levels.indexOf(thinkingLevel) > levels.indexOf(member.thinkingLevel || "none")) {
+        throw taskError("所选思考档位不可用", 409);
+      }
+      member = { ...member, thinkingLevel };
     }
     if (member.kind === "mcp") {
       throw Object.assign(new Error(`@${member.name} 为 L2 MCP 工具通道，不支持执行任务，请选择 L3 CLI / L1 GUI / L4 API 成员`), { statusCode: 400 });
@@ -1315,23 +3000,72 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     if (!project) throw Object.assign(new Error(`工程不存在: ${task.projectId}`), { statusCode: 404 });
 
     if (task.status === "blocked") throw Object.assign(new Error("任务仍被依赖阻塞，暂不可派工"), { statusCode: 409 });
-    if (member.kind === "gui" && [...activeTaskDeliveries].some(([id, ctx]) => id !== taskId && ctx.memberId === member.id)) {
-      throw taskError("该 GUI 成员仍在回传其他任务，请等待完成或选择其他成员", 409);
+    if (isBatchDispatch && guiSessionQueue.some(q => q.taskId === taskId)) {
+      throw taskError(`「${task.title}」正在等待窗口，请先移出队列`, 409);
+    }
+    if (member.kind === "gui") {
+      const fromQueue = options[guiQueueToken] === true;
+      if (!fromQueue && task.status !== "running") {
+        // Only ready tasks and confirmed drafts can survive queue recovery.
+        // A batch already owns its waiting tasks and retries on its own.
+        if (isBatchDispatch || !["draft", "ready"].includes(task.status) || subtreeRunner?.findBatchForTask(taskId)) {
+          const cap = guiSessionScheduler.checkCapacity(taskId, member.id);
+          if (!cap.ok) throw taskError(cap.message, 409);
+        } else {
+          // Transition before enqueue: the ready transition also drains and
+          // prunes the queue, and an unbound draft would be dropped there.
+          if (task.status === "draft") transitionTask(taskId, "ready");
+          const cap = guiSessionScheduler.checkCapacityOrEnqueue(taskId, member.id);
+          if (cap.rejectCode) {
+            throw Object.assign(taskError(cap.message, 409), {
+              code: cap.rejectCode,
+              details: { code: cap.rejectCode, active: cap.active, limit: cap.limit },
+            });
+          }
+          if (cap.queued && cap.unchanged) {
+            return { member, accepted: {
+              ok: true, queued: true, unchanged: true, task, member: memberSnapshot(member),
+              position: cap.position, queueLength: cap.queueLength,
+            } };
+          }
+          if (cap.queued) {
+            assignTask(taskId, { memberId: member.id, assignedBy: "user" });
+            const queueMessage = appendChatMessage({
+              projectId: task.projectId, taskId: task.id, role: "system", sender: "ProjectShow 会话队列",
+              channel: "gui_session_queue",
+              text: `${cap.fullMessage || cap.message}。${cap.note ? `${cap.note}。` : ""}已绑定 @${member.name} 并保持 ready，空闲槽位释放后自动派发（尚未创建 worktree）。`,
+            });
+            persist({ type: "task.gui_session_queued", projectId: task.projectId, taskId, memberId: member.id, position: cap.position });
+            onEvent?.("task.updated", { task });
+            return { member, accepted: { ok: true, queued: true, task, member: memberSnapshot(member), position: cap.position, queueLength: cap.queueLength, message: queueMessage } };
+          }
+        }
+      }
+      guiSessionScheduler.cancelQueued(taskId);
+    }
+    let run = currentRun(task) || task.runs?.at(-1);
+    const selectedMode = dispatchMode(task, { mode, runMode }, run);
+    const runUsable = !isBatchDispatch && (run?.mode ?? "normal") === selectedMode && run?.worktreePath && fs.existsSync(run.worktreePath);
+    if (!runUsable && task.status === "running" && !isBatchDispatch) throw taskError("当前运行工作区不可用，请先停止任务", 409);
+    if (selectedMode === "crazy" && !isGitRepository(project.rootPath)) {
+      throw taskError("crazy 模式需要隔离 Git 工作区", 409);
     }
     assignTask(taskId, { memberId: member.id, assignedBy: "user" });
 
-    let run = (task.runs || []).find((r) => r.id === task.activeRunId) || (task.runs || [])[(task.runs || []).length - 1] || null;
-    const runUsable = Boolean(run && run.worktreePath && fs.existsSync(run.worktreePath));
     if (!runUsable) {
       if (task.status === "draft") transitionTask(taskId, "ready");
-      run = dispatchWorktreeRun(taskId, { clientId: member.id }, true).run;
+      run = dispatchWorktreeRun(taskId, {
+        clientId: member.id, runMode: selectedMode,
+        baseRefOverride: isBatchDispatch ? options.baseRefOverride : undefined,
+      }, true, options[preparedTree]).run;
     } else {
       task.activeRunId = run.id;
       if (task.status !== "running") transitionTask(taskId, "running", { runId: run.id });
       run.clientId = member.id;
       run.delivery = null;
       taskSupervisor.start(task, run, member.name, true);
-      workspaceTelemetry.watchProject(task.projectId);
+      monitorAttempt(task, run);
+      workspaceTelemetry.watchProject(task.projectId, { deferSample: true });
     }
 
     const startMessage = appendChatMessage({
@@ -1362,6 +3096,13 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       activeTaskDeliveries.delete(task.id);
       abortedInflight = true;
     }
+    for (const [k, w] of activeGuiWatchers) {
+      if (k.startsWith(`task:${task.id}:`)) {
+        try { w.abort(); } catch {}
+        activeGuiWatchers.delete(k);
+        abortedInflight = true;
+      }
+    }
     const activeRun =
       (task.runs || []).find((r) => r.id === task.activeRunId) ||
       (task.runs || [])[(task.runs || []).length - 1] ||
@@ -1378,21 +3119,38 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
   /** 停止中栏运行中的任务：中止在途 API/CLI 执行并回到 ready 态（保留绑定执行者与工作区文件，便于重派或查看） */
   function stopTask(taskId, { reason = "user_stopped", fuse = null } = {}) {
+    if (inCheckout.has(taskId)) inCheckout.get(taskId).cancelled = true;
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     if (task.status === "done" || task.status === "cancelled") {
       throw Object.assign(new Error(`任务「${task.title}」已${task.status === "done" ? "完成" : "取消"}，无需停止`), { statusCode: 409 });
     }
+    try { guiSessionScheduler?.cancelQueued(taskId); } catch {}
     const prevStatus = task.status;
     const { abortedInflight, killedProcess, activeRun } = abortActiveTaskExecution(task, reason);
+    let fuseRecovery = null;
     if (fuse) {
       fuse.controlled = killedProcess || (abortedInflight && task.assigneeRef?.kind !== "gui");
+      const failedMember =
+        (task.assigneeRef?.id ? memberRegistry.get(task.assigneeRef.id) : null) ||
+        task.assigneeRef ||
+        (task.assignee ? resolveMemberRef(task.assignee) : null);
+      fuseRecovery = secretary.createChannelRecoverySync({
+        faultCategory: "thrashing_fuse",
+        error: fuse.recoveryContext?.error || `文件 ${fuse.file || "工作区"} 连续回退 ${fuse.returns || 3} 次`,
+        failedMember,
+        projectId: task.projectId,
+        taskId: task.id,
+        task,
+        fuse,
+      });
+      fuse.channelRecovery = fuseRecovery.recovery;
+      fuse.recoveryTurnId = fuseRecovery.turnId;
       task.supervision.fuse = fuse;
     }
-    if (["running", "waiting_user", "disconnected"].includes(task.status)) {
-      transitionTask(task.id, "ready", { runId: activeRun?.id });
-    }
-    task.updatedAt = new Date().toISOString();
+    const transitioned = ["running", "waiting_user", "disconnected"].includes(task.status);
+    if (transitioned) transitionTask(task.id, "ready", { runId: activeRun?.id });
+    else task.updatedAt = new Date().toISOString();
     const message = appendChatMessage({
       projectId: task.projectId,
       taskId: task.id,
@@ -1403,8 +3161,18 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       text: fuse
         ? `已自动熔断「${task.title}」 · ${fuse.file} 连续回退 ${fuse.returns} 次，本轮窗口内消耗 ${fuse.tokens} Token。已保留工作区，请核对后手动重派。`
         : `已停止任务「${task.title}」的当前执行（原状态：${prevStatus} → ready）；工作区已生成文件均安全保留。`,
+      ...(fuseRecovery
+        ? {
+            secretaryCard: {
+              cardType: "channel_recovery_card",
+              turnId: fuseRecovery.turnId,
+              recovery: fuseRecovery.recovery,
+            },
+          }
+        : {}),
     });
-    persist({
+    // transitionTask already saved stoppedAt, the phase and updatedAt.
+    const audit = {
       type: "task.stopped",
       ...(fuse && { fuse }),
       projectId: task.projectId,
@@ -1414,17 +3182,35 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       abortedInflight,
       killedProcess,
       reason,
+    };
+    if (transitioned) storage.appendEvent(audit);
+    else persist(audit);
+    onEvent?.("task.stopped", {
+      projectId: task.projectId,
+      taskId: task.id,
+      task,
+      abortedInflight,
+      killedProcess,
+      message,
+      ...(fuseRecovery ? { channelRecovery: fuseRecovery.recovery, recoveryTurnId: fuseRecovery.turnId } : {}),
     });
-    onEvent?.("task.stopped", { projectId: task.projectId, taskId: task.id, task, abortedInflight, killedProcess, message });
-    try {
-      const snap = workspaceTelemetry.getProjectTelemetry(task.projectId, { refresh: true });
-      if (snap) onEvent?.("workspace.telemetry", snap);
-    } catch {}
-    return { ok: true, stopped: true, prevStatus, abortedInflight, killedProcess, task, message };
+    // Detach the old watcher now, coalesce Git sampling with the next run.
+    try { workspaceTelemetry.watchProject(task.projectId, { deferSample: true }); } catch {}
+    return {
+      ok: true,
+      stopped: true,
+      prevStatus,
+      abortedInflight,
+      killedProcess,
+      task,
+      message,
+      ...(fuseRecovery ? { channelRecovery: fuseRecovery.recovery, recoveryTurnId: fuseRecovery.turnId } : {}),
+    };
   }
 
   /** 撤回中栏误派发/误绑定的任务卡：先停止运行，再清除 activeRunId 与执行者绑定，回归左栏 ready 态（保留全部历史与文件） */
   function withdrawTask(taskId, { reason = "user_withdrawn" } = {}) {
+    if (inCheckout.has(taskId)) inCheckout.get(taskId).cancelled = true;
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     if (task.status === "done") {
@@ -1440,6 +3226,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     task.activeRunId = null;
     task.assignee = null;
     task.assigneeRef = null;
+    try { guiSessionScheduler?.cancelQueued(taskId); } catch {}
     task.withdrawnAt = new Date().toISOString();
     task.updatedAt = task.withdrawnAt;
 
@@ -1465,10 +3252,8 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     });
     onEvent?.("task.withdrawn", { projectId: task.projectId, taskId: task.id, task, prevStatus, prevAssignee, message });
     onEvent?.("task.updated", { projectId: task.projectId, task });
-    try {
-      const snap = workspaceTelemetry.getProjectTelemetry(task.projectId, { refresh: true });
-      if (snap) onEvent?.("workspace.telemetry", snap);
-    } catch {}
+    // Detach the old watcher now, coalesce Git sampling with the next run.
+    try { workspaceTelemetry.watchProject(task.projectId, { deferSample: true }); } catch {}
     return {
       ok: true,
       withdrawn: true,
@@ -1481,17 +3266,148 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     };
   }
 
+  /**
+   * 失败任务回收只核验服务端已绑定的当前工程 / run / worktree。
+   * 请求不能指定目录、Git ref 或目标状态；没有真实改动时绝不迁移状态。
+   */
+  function recoverFailedTask(taskId, { projectId = "", runId = "" } = {}) {
+    const task = tasks.get(taskId);
+    if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
+
+    const requestedProjectId = String(projectId || "").trim();
+    if (!requestedProjectId) throw Object.assign(new Error("回收失败任务必须提供当前工程 projectId"), { statusCode: 400 });
+    const project = projects.get(requestedProjectId);
+    if (!project) throw Object.assign(new Error(`工程不存在: ${requestedProjectId}`), { statusCode: 404 });
+    if (task.projectId !== requestedProjectId) {
+      throw Object.assign(new Error("跨工程回收已拦截：任务不属于当前工程"), { statusCode: 409 });
+    }
+    if (task.status !== "failed") {
+      throw Object.assign(new Error(`仅执行失败任务可检查并回收，当前状态为 ${task.status}`), { statusCode: 409 });
+    }
+    if (!project.rootPath || !fs.existsSync(project.rootPath) || !fs.statSync(project.rootPath).isDirectory()) {
+      throw Object.assign(new Error("当前工程目录已失效，任务仍保持失败"), { statusCode: 409 });
+    }
+
+    const requestedRunId = String(runId || "").trim();
+    if (!requestedRunId) throw Object.assign(new Error("回收失败任务必须提供当前执行轮次 runId"), { statusCode: 400 });
+    const workContext = resolveTaskWorkContext(task, project);
+    const run = workContext.run;
+    if (!run) throw Object.assign(new Error("任务尚无关联执行 Worktree，无法回收"), { statusCode: 409 });
+    if (run.id !== requestedRunId || (task.activeRunId && task.activeRunId !== requestedRunId)) {
+      throw Object.assign(new Error("执行轮次已变化，已丢弃旧回收请求；请刷新后重试"), { statusCode: 409 });
+    }
+    if (workContext.source !== "worktree" || !workContext.workDir ||
+        !fs.existsSync(workContext.workDir) || !fs.statSync(workContext.workDir).isDirectory()) {
+      throw Object.assign(new Error("当前轮次的 Worktree 目录不存在，未发现可回收产出；任务仍保持失败"), { statusCode: 409 });
+    }
+    // Worktree 通常位于工程根目录之下；仅跑 rev-parse 会在 .git 丢失后误识别成主工程。
+    // 因此必须同时存在该 Worktree 根目录自己的 .git 文件/目录，不能只接受父目录的 Git 身份。
+    if (!fs.existsSync(path.join(workContext.workDir, ".git")) || !isGitRepository(workContext.workDir)) {
+      throw Object.assign(new Error("当前轮次的 Worktree 已不是有效 Git 工作区，任务仍保持失败"), { statusCode: 409 });
+    }
+
+    const scope = verifyTaskScope(taskId);
+    let check;
+    try { check = inspectTaskCommit(project.rootPath, run, task.contract); }
+    catch { throw taskError("无法核实当前仓库、分支或本轮提交，未送审", 409); }
+    if (!check.ready && (scope.changedFiles.length || run.delivery?.timedOut ||
+        run.delivery?.channelRecovery?.faultCategory === "timeout")) {
+      transitionTask(task.id, "running", { runId: run.id });
+      taskSupervisor.start(task, run, task.assigneeRef?.name || task.assignee, true);
+      monitorAttempt(task, run, run.commitBase || run.baseCommit);
+      const message = "尚未核验到本轮有效提交，已恢复 Git 监测，保留现有改动，不重复派工。";
+      persist({ type: "task.monitor_resumed", projectId: task.projectId, taskId, runId: run.id, reason: check.reason });
+      return { ok: true, recovered: false, monitoring: true, reason: check.reason, message, task, scope, precheck: null };
+    }
+    if (!check.ready) {
+      const reason = "no_worktree_changes";
+      const message = "未发现当前 Worktree 改动，任务仍保持失败；请检查执行日志或重新派工。";
+      persist({
+        type: "task.recovery_checked",
+        projectId: task.projectId,
+        taskId: task.id,
+        runId: run.id,
+        recovered: false,
+        reason,
+        changedCount: 0,
+      });
+      onEvent?.("task.updated", { projectId: task.projectId, task, recovery: { recovered: false, reason } });
+      return { ok: true, recovered: false, reason, message, task, scope, precheck: null, requiresManualReview: true };
+    }
+
+    const recoveredAt = new Date().toISOString();
+    task.evidence = { ...check.scope, runId: run.id, attemptId: task.supervision?.attemptId, commitVerified: true };
+    task.recovered = {
+      from: "failed",
+      to: "pending_review",
+      projectId: task.projectId,
+      runId: run.id,
+      changedFiles: [...scope.changedFiles],
+      changedCount: scope.changedFiles.length,
+      recoveredAt,
+      requiresManualReview: true,
+    };
+    advanceTaskToPendingReview(task);
+    if (task.status !== "pending_review") {
+      throw Object.assign(new Error("任务未能进入待验收状态，请刷新后重试"), { statusCode: 409 });
+    }
+
+    // 状态钩子通常已启动 auto 预检；这里按 HEAD 去重，确保回收路径也显式接入预检。
+    const precheckResult = prereviewProbe.trigger(task.id, { force: false, source: "failed_recovery" });
+    if (task.supervision) commitMonitor.watch(task, run);
+    persist({
+      type: "task.recovered",
+      projectId: task.projectId,
+      taskId: task.id,
+      runId: run.id,
+      from: "failed",
+      to: "pending_review",
+      changedFiles: [...scope.changedFiles],
+      changedCount: scope.changedFiles.length,
+      recoveredAt,
+      requiresManualReview: true,
+    });
+    onEvent?.("task.recovered", {
+      projectId: task.projectId,
+      taskId: task.id,
+      runId: run.id,
+      task,
+      scope,
+      precheck: precheckResult.precheck,
+      requiresManualReview: true,
+    });
+    onEvent?.("task.updated", { projectId: task.projectId, task });
+    return {
+      ok: true,
+      recovered: true,
+      reason: "worktree_changes_found",
+      message: `已核验 ${scope.changedFiles.length} 个改动文件并回收至待审核；文件均未删除，仍需人工验收。`,
+      task,
+      scope,
+      precheck: precheckResult.precheck,
+      precheckStarted: precheckResult.started,
+      precheckDeduped: precheckResult.deduped,
+      requiresManualReview: true,
+    };
+  }
+
   function verifyTaskScope(taskId) {
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const run = task.runs.find((r) => r.id === task.activeRunId) || task.runs[task.runs.length - 1];
     if (!run) throw Object.assign(new Error("任务尚无关联执行 worktree"), { statusCode: 400 });
 
-    const result = collectDiffAndScope(run.worktreePath, {
-      baseCommit: run.baseCommit,
-      allowedPaths: task.contract.allowedPaths,
-      forbiddenPaths: task.contract.forbiddenPaths,
-    });
+    const isCreative = run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath);
+    const result = isCreative
+      ? collectCreativeDiffAndScope(run.worktreePath, {
+          allowedPaths: task.contract.allowedPaths,
+          forbiddenPaths: task.contract.forbiddenPaths,
+        })
+      : collectDiffAndScope(run.worktreePath, {
+          baseCommit: run.baseCommit,
+          allowedPaths: task.contract.allowedPaths,
+          forbiddenPaths: task.contract.forbiddenPaths,
+        });
     task.evidence = { ...(task.evidence || {}), ...result, verifiedAt: new Date().toISOString() };
     persist({
       type: "task.verified",
@@ -1506,9 +3422,15 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const project = projects.get(task.projectId) || null;
-    const snap = buildTaskReviewSnapshot({ task, project, tokenLedger });
+    const snap = buildTaskReviewSnapshot({
+      task,
+      project,
+      tokenLedger,
+      verification: verificationOptionsForTask(task),
+    });
     return {
       ...snap,
+      mergeTransaction: task.evidence?.mergeTransaction,
       lastRework: task.lastRework || null,
       reworkCount: Array.isArray(task.reworkHistory) ? task.reworkHistory.length : 0,
     };
@@ -1521,7 +3443,13 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const digestDate = normalizeDigestDate(date);
     const project = projects.get(task.projectId) || null;
     const review = getTaskReview(taskId);
-    const auditEvents = storage.readEvents(0);
+    const auditEvents = [];
+    let eventSeq = null;
+    do {
+      const page = storage.readEvents({ seq: eventSeq, limit: 500 });
+      auditEvents.push(...page.items);
+      eventSeq = page.nextCursor;
+    } while (eventSeq !== null);
     const ledgerSummary = tokenLedger.getSummary({
       projectId: task.projectId,
       startDate: digestDate,
@@ -1546,14 +3474,67 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const project = projects.get(task.projectId) || null;
-    return readTaskFileDiff({ task, project, relPath, maxBytes: opts.maxBytes });
+    const run = task.runs?.find((r) => r.id === task.activeRunId) || task.runs?.[task.runs.length - 1];
+    if (run && (run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath))) {
+      return buildCreativeFileDiff(run.worktreePath, relPath);
+    }
+    return readTaskFileDiff({ task, project, relPath, commit: opts.commit || "", maxBytes: opts.maxBytes });
   }
 
-  async function runTaskVerifyCommands(taskId, { commandIndex = null, timeoutMs } = {}) {
+  function getProjectChanges(projectId) {
+    const project = requireWorkspace(projectId);
+    return buildProjectChangesSnapshot({ project });
+  }
+
+  function getProjectFileDiff(projectId, relPath, opts = {}) {
+    const project = requireWorkspace(projectId);
+    return readProjectFileDiff({ project, relPath, maxBytes: opts.maxBytes });
+  }
+
+  function getProjectCodeStats(projectId) {
+    const project = requireWorkspace(projectId);
+    return {
+      projectId: project.id,
+      title: project.name || project.id,
+      ...workspaceToolRegistry.projectStats(project),
+    };
+  }
+
+  // Directory lookups need only the live registry and access metadata. Git and
+  // code scans are restricted to the explicitly selected project.
+  function getWorkspaceDirectory() {
+    return workspaceToolRegistry.directory();
+  }
+
+  function getWorkspaceOverview(projectId) {
+    const { memory, tool, ...overview } = workspaceToolRegistry.call("workspace.memory_read", { projectId });
+    return {
+      ...overview,
+      selection: { projectId: overview.projectId, scope: "session", persisted: false },
+      directory: getWorkspaceDirectory(),
+      capturedAt: new Date().toISOString(),
+    };
+  }
+
+  function markWorkspaceAccessed(projectId) {
+    if (typeof projectId !== "string" || !projectId.trim()) throw taskError("缺少 projectId", 400);
+    const project = projects.get(projectId.trim());
+    if (!project) throw taskError(`工程不存在: ${projectId}`, 404);
+    const lastAccessedAt = workspaceMemory.touch(project.id);
+    return { ok: true, projectId: project.id, lastAccessedAt };
+  }
+
+  async function runTaskVerifyCommands(taskId, { commandIndex = null, timeoutMs, forceFull = false } = {}) {
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const project = projects.get(task.projectId) || null;
-    const verifyRun = await executeTaskVerifyCommands({ task, project, commandIndex, timeoutMs });
+    const verifyRun = await executeTaskVerifyCommands({
+      task,
+      project,
+      commandIndex,
+      timeoutMs,
+      verification: verificationOptionsForTask(task, { forceFull }),
+    });
     task.evidence = { ...(task.evidence || {}), verifyRun };
     persist({
       type: "task.verify_commands",
@@ -1572,8 +3553,12 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const review = getTaskReview(taskId);
+    const revision = task.lastRework?.id || "";
     const brief = await secretary.generateReviewBrief(review);
-    task.evidence = { ...(task.evidence || {}), reviewBrief: brief };
+    if ((task.lastRework?.id || "") !== revision || (task.activeRunId || task.runs?.at(-1)?.id || "") !== (review.runId || "")) {
+      throw Object.assign(new Error("审核期间执行轮次已变化，请重新生成简报"), { statusCode: 409 });
+    }
+    task.evidence = { ...(task.evidence || {}), reviewBrief: brief, reviewBriefReworkId: revision };
     persist({
       type: "task.review_brief",
       projectId: task.projectId,
@@ -1591,97 +3576,743 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     const run = task.runs.find((r) => r.id === task.activeRunId) || task.runs[task.runs.length - 1];
     if (!run) throw Object.assign(new Error("任务尚无关联执行 worktree"), { statusCode: 400 });
     const seq = (run.checkpoints?.length || 0) + 1;
-    const cp = createCheckpoint(run.worktreePath, { taskId: task.id, runId: run.id, seq });
+    const isCreative = run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath);
+    const cp = isCreative
+      ? createCreativeCheckpoint(run.worktreePath, { taskId: task.id, runId: run.id, seq })
+      : createCheckpoint(run.worktreePath, { taskId: task.id, runId: run.id, seq });
     if (!cp.ok) throw Object.assign(new Error(cp.error), { statusCode: 500 });
     run.checkpoints.push(cp.ref);
     persist({ type: "run.checkpoint", taskId, runId: run.id, ref: cp.ref });
     return cp;
   }
 
-  function mergeTask(taskId, { confirmedBy, allowOutOfScopeOverride = false } = {}) {
+  function resubmitTaskForReview(taskId) {
     const task = tasks.get(taskId);
-    if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
-    if (confirmedBy !== "user") {
-      throw Object.assign(new Error("合并门禁拦截：必须由用户显式确认合并"), { statusCode: 403 });
+    if (!task) throw taskError(`任务不存在: ${taskId}`, 404);
+    const run = task.runs.find(r => r.id === task.activeRunId);
+    if (!run || run.stoppedAt || !["running", "verify_failed", "merge_conflict", "pending_review"].includes(task.status)) {
+      throw taskError("当前任务没有可重新送审的执行轮次", 409);
     }
-    const proj = projects.get(task.projectId);
-    const run = task.runs.find((r) => r.id === task.activeRunId) || task.runs[task.runs.length - 1];
-    if (!proj || !run) throw Object.assign(new Error("缺少工程或任务分支信息"), { statusCode: 400 });
-
-    const scope = verifyTaskScope(taskId);
-    if (scope.scopeBlocked && !allowOutOfScopeOverride) {
-      throw Object.assign(
-        new Error(`Scope Guard 拦截：越界文件 (${scope.outOfScopeFiles.join(", ")}) 阻断合并`),
-        {
-          statusCode: 409,
-          details: {
-            code: "SCOPE_BLOCKED",
-            outOfScopeFiles: scope.outOfScopeFiles,
-            forbiddenHits: scope.forbiddenHits || [],
-            suggestion: "请先清理越界文件，或点击「打回返工」让执行者在允许路径内修正后再合入。",
-          },
-        }
-      );
+    if (activeTaskDeliveries.has(taskId) || isPidAlive(run.pid)) {
+      throw taskError("执行器仍在运行，请等待本轮执行结束", 409);
     }
-
-    const targetBranch = proj.defaultBranch || "main";
-    const merged = mergeTaskBranch(proj.rootPath, {
-      taskBranch: run.branch,
-      targetBranch,
-    });
-    if (!merged.ok) {
-      let conflictFiles = [];
-      if (merged.conflict) {
-        try {
-          const radar = dryRunMergeRadar(proj.rootPath, targetBranch, run.branch);
-          conflictFiles = Array.isArray(radar?.conflictFiles) ? radar.conflictFiles : [];
-        } catch {}
-        transitionTask(taskId, "merge_conflict");
+    const creative = run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath);
+    let scope;
+    if (creative) {
+      scope = verifyTaskScope(taskId);
+      if (scope.scopeBlocked || !scope.changedFiles.length) throw taskError("请核对创作区改动与范围", 409);
+    } else {
+      // A checkpoint only pins HEAD. It must never stand in for a commit.
+      let check;
+      try { check = inspectTaskCommit(projects.get(task.projectId)?.rootPath, run, task.contract); }
+      catch { throw taskError("无法核实当前仓库、分支或本轮提交，未送审", 409); }
+      if (!check.ready) throw taskError("请先提交本轮有效改动并核对范围，未送审（" + check.reason + "）", 409);
+      if (task.status === "running" && task.supervision?.managed && task.supervision.git) {
+        throw taskError("正在监测本轮提交，请等待隔离分支稳定后自动送审", 409);
       }
-      throw Object.assign(new Error(merged.error), {
-        statusCode: 409,
-        details: {
-          code: merged.conflict ? "MERGE_CONFLICT" : "MERGE_FAILED",
-          conflict: Boolean(merged.conflict),
-          conflictFiles,
-          branch: run.branch,
-          targetBranch,
-          suggestion: merged.conflict
-            ? "存在分支合并冲突，请核对冲突文件后在隔离分支解决，或点击「打回返工」携带冲突说明交由执行者处理。"
-            : "合并未完成，请检查目标分支状态后重试。",
+      scope = check.scope;
+    }
+    const checkpoint = checkpointTaskRun(taskId);
+    if (!creative && checkpoint.commit !== scope.headCommit) throw taskError("核验后提交已变化，请重试", 409);
+    // Leaving pending_review expires any previous decision and precheck.
+    if (task.status !== "running") transitionTask(taskId, "running", { runId: run.id });
+    const summary = creative ? "已重新核验创作区改动。" : "已重新核验隔离分支提交 " + scope.headCommit.slice(0, 10) + "。";
+    task.evidence = { ...scope, runId: run.id, attemptId: task.supervision?.attemptId,
+      commitVerified: !creative, verifiedAt: new Date().toISOString(), summary };
+    // A manual resubmission is not a worker reply. Never auto-approve it.
+    if (task.supervision) {
+      taskSupervisor.feedback(task, summary, task.supervision.memberName);
+    } else {
+      transitionTask(taskId, "pending_review", { runId: run.id });
+    }
+    if (!creative && task.supervision) commitMonitor.watch(task, run);
+    persist({ type: "task.resubmitted", taskId, status: task.status, headCommit: scope?.headCommit || null });
+    onEvent?.("task.updated", { task });
+    return { ok: true, task, checkpoint, scope, review: getTaskReview(taskId) };
+  }
+
+  function mergeSpec(taskId) {
+    const task = tasks.get(taskId);
+    guardReviewedCommit(task);
+    if (!task) throw taskError("任务不存在", 404);
+    const project = projects.get(task.projectId);
+    const run = task.runs.find(r => r.id === task.activeRunId);
+    if (!run || !project || !["pending_review", "merge_conflict"].includes(task.status)) {
+      throw taskError("合并需要本轮任务处于待审核或冲突处理状态", 409);
+    }
+    const revision = task.lastRework?.id, attempt = task.supervision?.attemptId, contract = JSON.stringify(task.contract);
+    return { taskId, runId: run.id, taskBranch: run.branch, sourceDir: run.worktreePath,
+      root: project.rootPath, targetBranch: project.defaultBranch || "main", contract: task.contract,
+      verification: verificationOptionsForTask(task),
+      current: () => tasks.get(taskId) === task && task.activeRunId === run.id &&
+        task.lastRework?.id === revision && task.supervision?.attemptId === attempt && JSON.stringify(task.contract) === contract &&
+        ["pending_review", "merge_conflict"].includes(task.status) && projects.get(task.projectId) === project };
+  }
+  const mergeManager = createMergeTransactions({ audit(stage, detail) {
+    if (orchestratorDisposed) return;
+    const task = tasks.get(detail.taskId);
+    if (!task) return;
+    const event = { type: "task.merge_" + stage, projectId: task.projectId, ...detail };
+    if (detail.code !== "MERGE_BUSY") task.evidence = { ...task.evidence, mergeTransaction: detail };
+    persist(event);
+    onEvent?.(event.type, event);
+  } });
+  const mergeTools = createMergeTools(mergeSpec, mergeManager);
+  // T63：疯狂模式四角色自治编排器（Chair/Worker/Critic/Chronicler + crazy/<runId> 沙箱分支 + 硬护栏熔断）
+  const crazyScheduler = createCrazyScheduler({
+    projects,
+    tasks,
+    memberRegistry,
+    warRoomBus,
+    mergeManager,
+    tokenLedger,
+    secretVault,
+    persist,
+    onEvent,
+  });
+
+  async function verifyAlreadyMergedForDirectTrust(task, run, proj, scope) {
+    const headCommit = run?.worktreePath && isGitRepository(run.worktreePath) ? getHeadCommit(run.worktreePath) : "";
+    const verifyCommands = [...(task.contract?.verifyCommands || [])];
+    const manifest = path.join(run?.worktreePath || proj.rootPath, "package.json");
+    if (fs.existsSync(manifest) && fs.lstatSync(manifest).isFile()) {
+      let pkg = null;
+      try { pkg = JSON.parse(fs.readFileSync(manifest, "utf8")); } catch {}
+      if (pkg?.scripts?.test && !verifyCommands.some(c => /^(?:PATH="\$PATH:\/opt\/homebrew\/bin" )?npm test$/.test(c.trim()))) {
+        verifyCommands.push("npm test");
+      }
+    }
+    const pc = task.precheck;
+    const precheckMatchesHead = pc && headCommit && pc.head === headCommit && pc.status === "passed" &&
+      pc.checks?.scope?.status === "passed" && pc.checks?.secrets?.status === "passed" &&
+      (verifyCommands.length === 0 || pc.checks?.verify?.status === "passed");
+    if (precheckMatchesHead) return { ok: true, fromPrecheck: true };
+
+    if (run?.worktreePath && isGitRepository(run.worktreePath)) {
+      const scan = scanWorktreeForSecrets({ workDir: run.worktreePath, baseCommit: run.baseCommit });
+      if (!scan.ok || scan.findings.length) {
+        throw Object.assign(taskError("直接信任校验未通过：检测到敏感凭据风险", 409), {
+          code: "MERGE_VERIFY_FAILED",
+          details: { code: "MERGE_VERIFY_FAILED", check: "secrets", paths: [...new Set(scan.findings.map(f => f.path))] },
+        });
+      }
+    }
+    if (verifyCommands.length) {
+      const report = await executeTaskVerifyCommands({
+        task: { id: task.id, runs: [{ id: run.id, worktreePath: run.worktreePath || proj.rootPath }], contract: { verifyCommands } },
+        timeoutMs: 120000,
+        verification: { ...verificationOptionsForTask(task), changedFiles: scope.changedFiles || [] },
+      });
+      if (!report.allPassed || report.totalCount !== report.verificationPlan.commands.length) {
+        throw Object.assign(taskError("直接信任校验未通过：验收测试失败", 409), {
+          code: "MERGE_VERIFY_FAILED",
+          details: { code: "MERGE_VERIFY_FAILED", check: "tests", results: report.results },
+        });
+      }
+    }
+    return { ok: true, fromPrecheck: false };
+  }
+
+  async function mergeTask(taskId, options = {}) {
+    const task = tasks.get(taskId);
+    if (!task) throw taskError("任务不存在", 404);
+    const runId = task.activeRunId, head = task.evidence?.headCommit;
+    const attempt = task.supervision?.attemptId, contract = JSON.stringify(task.contract);
+    return dispatchPipeline.withProjectMergeLock(task.projectId, async () => {
+      if (orchestratorDisposed || tasks.get(taskId) !== task || task.activeRunId !== runId ||
+          task.evidence?.headCommit !== head || task.supervision?.attemptId !== attempt ||
+          JSON.stringify(task.contract) !== contract) throw taskError("排队期间送审轮次已变化", 409);
+      let result;
+      try {
+        result = await mergeTaskLocked(taskId, options);
+      } catch (err) {
+        if (!orchestratorDisposed && err.statusCode !== 403) {
+          dispatchPipeline.block(taskId, err.code || err.details?.code || "MERGE_FAILED");
+        }
+        throw err;
+      }
+      if (result.ok && !orchestratorDisposed) dispatchPipeline.merged(task);
+      return result;
+    });
+  }
+
+  async function mergeTaskLocked(
+    taskId,
+    options = {}
+  ) {
+    const { confirmedBy, transactionId, sourceHead, targetHead, protect, creativeApplyMode = "", resolvedAnnotationIds = [], reuseVerified } = options;
+    const isDirectTrust = confirmedBy === "direct_trust" &&
+      options[directTrustMergeToken] === true &&
+      getApprovalPolicy() === "direct_trust";
+    if (!isDirectTrust && confirmedBy !== "user") {
+      throw taskError("合并门禁拦截：必须由用户显式确认合并", 403);
+    }
+    const effectiveConfirmedBy = isDirectTrust ? "direct_trust" : "user";
+    const spec = mergeSpec(taskId);
+    if (isDirectTrust && options.pipelineGuard) {
+      const current = spec.current;
+      spec.current = () => current() && options.pipelineGuard();
+      if (!spec.current()) throw taskError("泳道、权限或送审证据已变化", 409);
+    }
+    const task = tasks.get(taskId);
+    const proj = projects.get(task.projectId);
+    const run = task.runs.find(r => r.id === spec.runId);
+    const scope = verifyTaskScope(taskId);
+    if (scope.scopeBlocked) {
+      throw Object.assign(taskError("Scope Guard 拦截：请先清理越界文件", 409), {
+        details: { code: "SCOPE_BLOCKED", outOfScopeFiles: scope.outOfScopeFiles,
+          forbiddenHits: scope.forbiddenHits, suggestion: "请清理越界文件或打回返工。" } });
+    }
+    let creativePublish = null;
+    let merged;
+    const isCreative = run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath);
+    if (creativeApplyMode === "save_as_new_version") {
+      // 创作者另存新版模式：保留主工作区原稿不动，把审定稿另存为递增新版本并核销勾选批注
+      creativePublish = applyCreativeApprovalFiles({
+        projectRoot: proj.rootPath,
+        sourceDir: run.worktreePath,
+        files: scope.changedFiles,
+        mode: "save_as_new_version",
+        author: effectiveConfirmedBy,
+        resolvedAnnotationIds,
+      });
+      merged = { commit: `creative-vnew-${Date.now().toString(16)}`, warning: "" };
+    } else if (isCreative) {
+      if (creativeApplyMode === "overwrite_with_backup") {
+        creativePublish = applyCreativeApprovalFiles({
+          projectRoot: proj.rootPath,
+          sourceDir: proj.rootPath,
+          files: scope.changedFiles,
+          mode: "overwrite_with_backup",
+          author: effectiveConfirmedBy,
+          resolvedAnnotationIds,
+        });
+      }
+      try {
+        merged = applyCreativeSandboxToWorkspace(proj.rootPath, run.worktreePath, {
+          allowedPaths: task.contract.allowedPaths,
+          forbiddenPaths: task.contract.forbiddenPaths,
+          createRevisions: true,
+          author: effectiveConfirmedBy,
+        });
+      } catch (err) {
+        if (err.code === "CONTENT_CONFLICT" && task.status === "pending_review") transitionTask(taskId, "merge_conflict");
+        throw err;
+      }
+      if (!creativePublish && Array.isArray(resolvedAnnotationIds) && resolvedAnnotationIds.length) {
+        const resolvedAnnotations = resolveCheckedAnnotations(proj.rootPath, resolvedAnnotationIds);
+        creativePublish = { ok: true, mode: "creative_sandbox", appliedFiles: scope.changedFiles, backups: [], newVersionFiles: [], resolvedAnnotations };
+      }
+    } else {
+      if (creativeApplyMode === "overwrite_with_backup") {
+        // 覆盖正稿前先自动将主工作区旧版备份至 .projectshow/revisions
+        creativePublish = applyCreativeApprovalFiles({
+          projectRoot: proj.rootPath,
+          sourceDir: proj.rootPath,
+          files: scope.changedFiles,
+          mode: "overwrite_with_backup",
+          author: effectiveConfirmedBy,
+          resolvedAnnotationIds,
+        });
+      }
+      try {
+        merged = await mergeManager.execute(spec, "publish", { confirmedBy: effectiveConfirmedBy, transactionId, sourceHead, targetHead, protect, reuseVerified });
+      } catch (err) {
+        if (err.code === "CONTENT_CONFLICT") {
+          if (task.status === "pending_review") transitionTask(taskId, "merge_conflict");
+          try {
+            const triage = await secretary.proposeMergeConflictResolution({
+              projectId: task.projectId,
+              taskId: task.id,
+              task,
+              conflictDetails: err.details || {},
+              trigger: "auto_merge_conflict",
+            });
+            if (triage?.ok) {
+              err.details = {
+                ...(err.details || {}),
+                conflictProposal: triage.plan,
+                conflictTurnId: triage.turnId,
+              };
+              appendChatMessage({
+                projectId: task.projectId,
+                taskId: task.id,
+                runId: run?.id || null,
+                role: "assistant",
+                sender: "智能助手 · 合并冲突自动分诊",
+                channel: "secretary_merge_conflict",
+                ok: true,
+                text: `${triage.plan.summary}\n（已自动生成隔离区冲突处理提案，等待你确认后再执行，绝不自动合入主分支。）`,
+                secretaryCard: {
+                  cardType: "merge_conflict_card",
+                  turnId: triage.turnId,
+                  proposal: triage.plan,
+                },
+              });
+            }
+          } catch {}
+        }
+        throw err;
+      }
+      if (orchestratorDisposed) return { ok: false, disposed: true };
+      if (isDirectTrust && merged.alreadyMerged) {
+        await verifyAlreadyMergedForDirectTrust(task, run, proj, scope);
+      }
+      if (orchestratorDisposed) return { ok: false, disposed: true };
+      if (!creativePublish && Array.isArray(resolvedAnnotationIds) && resolvedAnnotationIds.length) {
+        const resolvedAnnotations = resolveCheckedAnnotations(proj.rootPath, resolvedAnnotationIds);
+        creativePublish = { ok: true, mode: "git_merge", appliedFiles: scope.changedFiles, backups: [], newVersionFiles: [], resolvedAnnotations };
+      }
+    }
+    let statsSnap = null;
+    let headCommit = "";
+    if (run.worktreePath && isGitRepository(run.worktreePath)) {
+      try {
+        statsSnap = collectFileStats(run.worktreePath, {
+          baseCommit: run.baseCommit,
+          changedFiles: scope.changedFiles,
+          outOfScopeFiles: scope.outOfScopeFiles,
+          forbiddenHits: scope.forbiddenHits,
+        });
+        headCommit = getHeadCommit(run.worktreePath);
+      } catch {}
+    }
+    interactionBroker.invalidateDelivery(task.id);
+    const prevMergeCs = task.completionSource, prevMergeCm = task.completionMeta;
+    applyCompletionAnnotation(task, { approvalMode: isDirectTrust ? "direct_trust_merge" : "merge", headCommit });
+    let tr;
+    try {
+      tr = transitionTask(taskId, "done", {
+        confirmedBy: effectiveConfirmedBy,
+        approvalPolicy: getApprovalPolicy(),
+        [completionDecision]: true,
+        evidence: {
+          ...scope,
+          ...(statsSnap || {}),
+          attemptId: task.supervision?.attemptId || task.evidence?.attemptId || null,
+          runId: run.id,
+          commitVerified: task.evidence?.commitVerified === true || Boolean(headCommit),
+          approvedBy: effectiveConfirmedBy,
+          directTrustVerified: isDirectTrust,
+          baseCommit: run.baseCommit || "",
+          headCommit: headCommit || task.evidence?.headCommit || "",
+          mergedCommit: merged.commit,
+          mergeTransaction: merged,
+          ...(creativePublish ? { creativePublish } : {}),
         },
       });
+    } catch (err) {
+      if (prevMergeCs === undefined) delete task.completionSource; else task.completionSource = prevMergeCs;
+      if (prevMergeCm === undefined) delete task.completionMeta; else task.completionMeta = prevMergeCm;
+      throw err;
     }
-
-    interactionBroker.invalidateDelivery(task.id);
-    const tr = transitionTask(taskId, "done", {
-      confirmedBy: "user",
-      evidence: { ...scope, mergedCommit: merged.commit },
-      allowOutOfScopeOverride,
-    });
-    const autoCompletedParents = autoCompleteSatisfiedParents(task, "user");
+    const autoCompletedParents = [];
+    const autoCompletedChildren = [];
     syncProjectTreeHtmlIfNeeded(task.projectId, `任务「${task.title}」已合并完成`);
     const projState = listProjectTasks(task.projectId);
     const payload = {
       ok: true,
       mergedCommit: merged.commit,
+      alreadyMerged: Boolean(merged.alreadyMerged),
+      approvedBy: effectiveConfirmedBy,
+      warning: merged.warning,
+      ...(creativePublish ? { creativePublish } : {}),
       task: tr.task,
       unlocked: tr.unlocked,
       dominoUnlocked: tr.dominoUnlocked || [],
       autoCompletedParents,
+      autoCompletedChildren,
       progress: projState.progress,
     };
     persist({
       type: "task.merged",
+      mergeTransaction: merged,
       projectId: task.projectId,
       taskId: task.id,
       runId: run.id,
+      approvedBy: effectiveConfirmedBy,
       mergedCommit: merged.commit,
       unlocked: tr.unlocked,
       autoCompletedParents,
+      autoCompletedChildren,
     });
     onEvent?.("task.merged", { projectId: task.projectId, taskId: task.id, ...payload });
     return payload;
+  }
+
+  function blockPipelineScope(task) {
+    dispatchPipeline.block(task.id, "SCOPE_BLOCKED");
+    // 不伪造已核验提交。将越界文件送到审核中心的验收失败视图，修复后可重新送审。
+    if (task.status === "running") {
+      const scope = verifyTaskScope(task.id);
+      transitionTask(task.id, "verify_failed", { runId: task.activeRunId,
+        evidence: { ...scope, runId: task.activeRunId, commitVerified: false } });
+    }
+  }
+
+  async function verifyPipelineDelivery(task, lane) {
+    const { headCommit, runId, attemptId, commitVerified } = task.evidence || {};
+    const contract = JSON.stringify(task.contract);
+    const current = () => !orchestratorDisposed && getApprovalPolicy() === "direct_trust" &&
+      dispatchPipeline.active(task.id) === lane && lane.status === "running" &&
+      tasks.get(task.id) === task && task.status === "pending_review" &&
+      task.activeRunId === runId && task.supervision?.attemptId === attemptId &&
+      task.evidence?.commitVerified && task.evidence.headCommit === headCommit &&
+      JSON.stringify(task.contract) === contract;
+    function check() {
+      if (!commitVerified || !headCommit || !current()) throw taskError("泳道、权限或送审证据已变化", 409);
+      guardReviewedCommit(task);
+    }
+    check();
+    const verify = await runTaskVerifyCommands(task.id, { forceFull: true });
+    check();
+    if (!verify.allPassed) {
+      throw Object.assign(taskError("泳道验收命令未通过", 409), { code: "DIRECT_TRUST_VERIFY_FAILED" });
+    }
+    prereviewProbe.trigger(task.id, { force: true, source: "dispatch_pipeline" });
+    await prereviewProbe.whenDone(task.id);
+    check();
+    const report = task.precheck;
+    if (report?.head !== headCommit || report.status !== "passed" ||
+        !["verify", "scope", "secrets"].every(key => report.checks?.[key]?.status === "passed")) {
+      throw Object.assign(taskError("泳道送审预检未通过", 409), {
+        code: "DIRECT_TRUST_PRECHECK_FAILED", details: { failedChecks: report?.failedChecks || [] },
+      });
+    }
+    return () => current() && task.precheck === report;
+  }
+
+  /**
+   * 直接信任模式闭环：允许被派工 AI 自行测试通过后自动合并至主分支并标注完成。
+   * 强制执行 Scope Guard + Secrets 扫描 + 验收测试（verifyCommands / npm test），任一失败即阻断并保留在审批中心。
+   */
+  async function directTrustCompleteTask(taskId, { trigger = "auto", actor = "direct_trust", summary = "" } = {}) {
+    if (orchestratorDisposed) throw taskError("服务正在停止", 503);
+    if (getApprovalPolicy() !== "direct_trust") {
+      throw taskError("当前处于「需要审批」模式，仅直接信任模式允许 AI 测试通过后自动合并并标注完成", 403);
+    }
+    const task = tasks.get(taskId);
+    if (!task) throw taskError(`任务不存在: ${taskId}`, 404);
+    if (task.status === "done") {
+      return { ok: true, alreadyDone: true, policy: "direct_trust", task };
+    }
+    if (task.status === "cancelled") {
+      throw taskError("已取消任务不可自动合并完成", 409);
+    }
+    const lane = dispatchPipeline.active(taskId);
+    if (lane && lane.status !== "running") throw taskError("泳道已暂停，请先恢复", 409);
+    if (directTrustInFlight.has(taskId)) {
+      return directTrustInFlight.get(taskId);
+    }
+
+    const work = (async () => {
+      const proj = projects.get(task.projectId);
+      if (!proj) throw taskError(`工程不存在: ${task.projectId}`, 404);
+      const run = task.runs.find(r => r.id === task.activeRunId) || task.runs.at(-1) || null;
+      const isCode = (task.kind || "code") === "code";
+      const isGitWt = Boolean(run?.worktreePath && isGitRepository(run.worktreePath));
+      const isCreativeWt = Boolean(run?.worktreePath && (run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath)));
+      const headNow = isGitWt ? (() => { try { return getHeadCommit(run.worktreePath); } catch { return ""; } })() : "";
+
+      try {
+        if (isCode && isGitWt) {
+          if (["running", "waiting_user", "disconnected"].includes(task.status)) {
+            const inspected = inspectTaskCommit(proj.rootPath, run, task.contract);
+            if (!inspected.ready) {
+              const reasonMap = {
+                dirty: "隔离工作区存在未提交改动，请先完成测试并 git commit 后再触发直接信任合并",
+                waiting: "隔离分支尚未产生新的代码提交",
+                empty: "隔离分支提交为空，未检测到允许范围内的文件改动",
+                blocked: "Scope Guard 拦截：存在越界或禁区文件修改",
+                busy: "隔离工作区正在执行 Git 操作，请稍后重试",
+              };
+              throw Object.assign(taskError(reasonMap[inspected.reason] || "隔离分支提交尚未就绪", 409), {
+                code: "DIRECT_TRUST_COMMIT_NOT_READY",
+                details: { reason: inspected.reason, scope: inspected.scope },
+              });
+            }
+            const delivery = activeTaskDeliveries.get(task.id);
+            if (delivery?.gui) {
+              delivery.stopped = true;
+              delivery.controller.abort();
+              activeTaskDeliveries.delete(task.id);
+            }
+            const commitSummary = scrubSecrets(String(
+              summary || `已核验隔离分支提交 ${inspected.scope.headCommit.slice(0, 10)}，共 ${inspected.scope.changedFiles.length} 个文件，工作区干净。`
+            )).slice(0, 600);
+            task.evidence = {
+              ...inspected.scope,
+              attemptId: task.supervision?.attemptId || null,
+              runId: run.id,
+              commitVerified: true,
+              summary: commitSummary,
+              verifiedAt: new Date().toISOString(),
+            };
+            run.delivery = {
+              ...run.delivery,
+              attemptId: task.supervision?.attemptId || null,
+              awaitingCommit: false,
+              headCommit: inspected.scope.headCommit,
+              reconciled: true,
+              finishedAt: new Date().toISOString(),
+            };
+            advanceTaskToPendingReview(task);
+          }
+
+          if (task.status !== "pending_review") {
+            throw taskError(`任务当前状态「${task.status}」不可直接信任合并完成`, 409);
+          }
+          const pipelineGuard = lane ? await verifyPipelineDelivery(task, lane) : null;
+          if (task.precheck && task.precheck.head === (task.evidence?.headCommit || headNow) && task.precheck.status === "failed") {
+            const failed = (task.precheck.failedChecks || []).join("、") || "verify";
+            throw Object.assign(taskError(`直接信任自动合并已拦截：预检未通过（${failed}）`, 409), {
+              code: "DIRECT_TRUST_PRECHECK_FAILED",
+              details: { failedChecks: task.precheck.failedChecks || [], precheck: task.precheck },
+            });
+          }
+
+          const merged = await mergeTask(taskId, {
+            confirmedBy: "direct_trust",
+            [directTrustMergeToken]: true,
+            pipelineGuard,
+            reuseVerified: !lane,
+            protect: true,
+          });
+          if (orchestratorDisposed || merged?.disposed) return { ok: false, disposed: true };
+          directTrustBlockedHead.delete(taskId);
+          if (task.evidence?.directTrustBlocked) delete task.evidence.directTrustBlocked;
+          const doneEvent = {
+            type: "task.direct_trust_completed",
+            projectId: task.projectId,
+            taskId: task.id,
+            runId: run.id,
+            trigger,
+            actor,
+            mergedCommit: merged.mergedCommit,
+            alreadyMerged: Boolean(merged.alreadyMerged),
+          };
+          persist(doneEvent);
+          onEvent?.("task.direct_trust_completed", { ...doneEvent, task: merged.task, progress: merged.progress });
+          appendChatMessage({
+            projectId: task.projectId,
+            taskId: task.id,
+            runId: run.id,
+            role: "system",
+            sender: "ProjectShow · 直接信任",
+            channel: "direct_trust",
+            ok: true,
+            text: `⚡ 直接信任模式：任务「${task.title}」测试与安全门禁全部通过，已自动合并至主分支（${String(merged.mergedCommit || "").slice(0, 10)}）并标为 ✅ 完成。`,
+          });
+          return { ok: true, policy: "direct_trust", trigger, actor, ...merged };
+        }
+
+        if (isCreativeWt) {
+          if (["running", "waiting_user", "disconnected"].includes(task.status)) {
+            advanceTaskToPendingReview(task);
+          }
+          if (task.status !== "pending_review") {
+            throw taskError(`任务当前状态「${task.status}」不可直接信任完成`, 409);
+          }
+          if (Array.isArray(task.contract?.verifyCommands) && task.contract.verifyCommands.length) {
+            const report = await executeTaskVerifyCommands({ task, timeoutMs: 120000, verification: verificationOptionsForTask(task) });
+            if (!report.allPassed) {
+              throw Object.assign(taskError("直接信任自动完成已拦截：验收命令未通过", 409), {
+                code: "DIRECT_TRUST_VERIFY_FAILED",
+                details: { results: report.results },
+              });
+            }
+          }
+          const merged = await mergeTask(taskId, {
+            confirmedBy: "direct_trust",
+            [directTrustMergeToken]: true,
+          });
+          directTrustBlockedHead.delete(taskId);
+          const doneEvent = {
+            type: "task.direct_trust_completed",
+            projectId: task.projectId,
+            taskId: task.id,
+            runId: run?.id || null,
+            trigger,
+            actor,
+            mergedCommit: merged.mergedCommit,
+          };
+          persist(doneEvent);
+          onEvent?.("task.direct_trust_completed", { ...doneEvent, task: merged.task, progress: merged.progress });
+          return { ok: true, policy: "direct_trust", trigger, actor, ...merged };
+        }
+
+        if (!isCode) {
+          if (Array.isArray(task.contract?.verifyCommands) && task.contract.verifyCommands.length) {
+            const report = await executeTaskVerifyCommands({ task, timeoutMs: 120000, verification: verificationOptionsForTask(task) });
+            if (!report.allPassed) {
+              throw Object.assign(taskError("直接信任自动完成已拦截：验收命令未通过", 409), {
+                code: "DIRECT_TRUST_VERIFY_FAILED",
+                details: { results: report.results },
+              });
+            }
+          }
+          advanceTaskToPendingReview(task);
+          const prevEv = task.evidence || {};
+          const nextEv = {
+            ...prevEv,
+            approvedBy: "direct_trust",
+            directTrustVerified: true,
+            summary: scrubSecrets(String(summary || prevEv.summary || "直接信任模式验证通过并自动标为完成")).slice(0, 600),
+            verifiedAt: new Date().toISOString(),
+          };
+          interactionBroker.invalidateDelivery(task.id);
+          applyCompletionAnnotation(task, { approvalMode: "direct_trust_auto" });
+          const tr = transitionTask(task.id, "done", {
+            confirmedBy: "direct_trust",
+            approvalPolicy: getApprovalPolicy(),
+            evidence: nextEv,
+            [completionDecision]: true,
+          });
+          syncProjectTreeHtmlIfNeeded(task.projectId, `任务「${task.title}」在直接信任模式下已完成`);
+          const projState = listProjectTasks(task.projectId);
+          const doneEvent = {
+            type: "task.direct_trust_completed",
+            projectId: task.projectId,
+            taskId: task.id,
+            trigger,
+            actor,
+          };
+          persist(doneEvent);
+          onEvent?.("task.direct_trust_completed", { ...doneEvent, task: tr.task, progress: projState.progress });
+          return { ok: true, policy: "direct_trust", trigger, actor, task: tr.task, unlocked: tr.unlocked, progress: projState.progress };
+        }
+
+        throw Object.assign(taskError("代码任务缺少隔离工作区或有效提交，无法在直接信任模式下自动测试并合并", 409), {
+          code: "NO_VERIFIABLE_WORKTREE",
+        });
+      } catch (err) {
+        if (headNow) directTrustBlockedHead.set(taskId, headNow);
+        if (lane && !orchestratorDisposed && task.status !== "done" &&
+            (err.code !== "DIRECT_TRUST_COMMIT_NOT_READY" || err.details?.reason === "blocked")) {
+          if (err.details?.reason === "blocked") blockPipelineScope(task);
+          else dispatchPipeline.block(taskId, err.code || err.details?.code || "DIRECT_TRUST_BLOCKED");
+        }
+        const blockedEvent = {
+          type: "task.direct_trust_blocked",
+          projectId: task.projectId,
+          taskId: task.id,
+          runId: run?.id || null,
+          trigger,
+          actor,
+          code: err?.code || err?.details?.code || "DIRECT_TRUST_BLOCKED",
+          error: scrubSecrets(String(err?.message || err)).slice(0, 400),
+          details: err?.details || null,
+        };
+        if (!orchestratorDisposed) {
+          task.evidence = {
+            ...(task.evidence || {}),
+            directTrustBlocked: {
+              code: blockedEvent.code,
+              error: blockedEvent.error,
+              paths: Array.isArray(err?.details?.paths) ? err.details.paths : [],
+              at: new Date().toISOString(),
+            },
+          };
+          persist(blockedEvent);
+          onEvent?.("task.direct_trust_blocked", blockedEvent);
+          onEvent?.("task.updated", { task });
+          appendChatMessage({
+            projectId: task.projectId,
+            taskId: task.id,
+            runId: run?.id || null,
+            role: "system",
+            sender: "ProjectShow · 直接信任门禁",
+            channel: "direct_trust",
+            ok: false,
+            text: `⚠ 直接信任自动合并已拦截（任务「${task.title}」）：${blockedEvent.error}。任务保留在审批中心，等待修复后重提或人工处理。`,
+          });
+        }
+        throw err;
+      }
+    })();
+
+    directTrustInFlight.set(taskId, work);
+    const cleanup = () => {
+      if (directTrustInFlight.get(taskId) === work) directTrustInFlight.delete(taskId);
+    };
+    work.then(cleanup, cleanup);
+    return work;
+  }
+
+  function scheduleDirectTrustAutoMerge(taskId, trigger = "auto") {
+    if (orchestratorDisposed || getApprovalPolicy() !== "direct_trust") return false;
+    const task = tasks.get(taskId);
+    if (!task || task.status !== "pending_review") return false;
+    const lane = dispatchPipeline.active(taskId);
+    if (lane && lane.status !== "running") return false;
+    if (directTrustInFlight.has(taskId)) return false;
+    const run = task.runs.find(r => r.id === task.activeRunId) || task.runs.at(-1) || null;
+    if ((task.kind || "code") === "code" && (!run?.worktreePath || !isGitRepository(run.worktreePath))) {
+      return false;
+    }
+    const head = task.evidence?.headCommit || (run?.worktreePath && isGitRepository(run.worktreePath) ? (() => { try { return getHeadCommit(run.worktreePath); } catch { return ""; } })() : "");
+    if (head && directTrustBlockedHead.get(taskId) === head) return false;
+    const timer = setTimeout(() => {
+      directTrustTimers.delete(timer);
+      if (orchestratorDisposed || getApprovalPolicy() !== "direct_trust") return;
+      const cur = tasks.get(taskId);
+      if (!cur || cur.status !== "pending_review") return;
+      directTrustCompleteTask(taskId, { trigger, actor: "direct_trust" }).catch(() => {});
+    }, 0);
+    timer.unref?.();
+    directTrustTimers.add(timer);
+    return true;
+  }
+
+  function onPrecheckCompletedForDirectTrust(task, report) {
+    if (dispatchPipeline.active(task.id)) {
+      if (report?.status === "failed" && !directTrustInFlight.has(task.id)) dispatchPipeline.block(task.id, "PRECHECK_FAILED");
+      return;
+    }
+    if (orchestratorDisposed || getApprovalPolicy() !== "direct_trust") return;
+    if (!task || task.status !== "pending_review" || !report) return;
+    if (report.status === "passed" &&
+        report.checks?.scope?.status === "passed" &&
+        report.checks?.secrets?.status === "passed" &&
+        report.checks?.verify?.status !== "failed") {
+      scheduleDirectTrustAutoMerge(task.id, "precheck_passed");
+      return;
+    }
+    if (report.status === "failed") {
+      const head = report.head || task.evidence?.headCommit || "";
+      if (head && directTrustBlockedHead.get(task.id) === head) return;
+      if (head) directTrustBlockedHead.set(task.id, head);
+      const failed = (report.failedChecks || []).join("、") || "verify";
+      const blockedEvent = {
+        type: "task.direct_trust_blocked",
+        projectId: task.projectId,
+        taskId: task.id,
+        trigger: "precheck_failed",
+        code: "DIRECT_TRUST_PRECHECK_FAILED",
+        failedChecks: report.failedChecks || [],
+        error: `预检未通过（${failed}），已拦截自动合并`,
+      };
+      task.evidence = {
+        ...(task.evidence || {}),
+        directTrustBlocked: {
+          code: blockedEvent.code,
+          error: blockedEvent.error,
+          paths: [],
+          at: new Date().toISOString(),
+        },
+      };
+      onEvent?.("task.direct_trust_blocked", blockedEvent);
+      onEvent?.("task.updated", { task });
+      appendChatMessage({
+        projectId: task.projectId,
+        taskId: task.id,
+        role: "system",
+        sender: "ProjectShow · 直接信任门禁",
+        channel: "direct_trust",
+        ok: false,
+        text: `⚠ 直接信任自动合并已拦截（任务「${task.title}」）：预检未通过（${failed}），请修复后重新提交或在审批中心处理。`,
+      });
+    }
   }
 
   /** P4.3 打回返工闭环：保留原 Worktree 与历史改动，将结构化返工意见回灌执行者与智能助手 */
@@ -1706,6 +4337,10 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     }
 
     const run = task.runs.find((r) => r.id === task.activeRunId) || task.runs[task.runs.length - 1] || null;
+    const member = task.assignee ? resolveMemberRef(task.assignee) : null;
+    if (redeliver && member && member.kind !== "mcp" && run?.worktreePath && fs.existsSync(run.worktreePath)) {
+      assertMemberEnabled(member);
+    }
     if (run && !task.activeRunId) task.activeRunId = run.id;
 
     const history = Array.isArray(task.reworkHistory) ? task.reworkHistory : [];
@@ -1719,6 +4354,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       createdAt: new Date().toISOString(),
     };
 
+    const rejectedBrief = reviewTraceRef(task);
     task.lastRework = rework;
     task.reworkHistory = [...history, rework].slice(-20);
     interactionBroker.invalidateDelivery(task.id);
@@ -1728,11 +4364,11 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       runId: run?.id || null,
     });
 
-    const member = task.assignee ? resolveMemberRef(task.assignee) : null;
     let redelivered = false;
     let redeliverNote = "";
     if (redeliver && member && member.kind !== "mcp" && run?.worktreePath && fs.existsSync(run.worktreePath)) {
-      taskSupervisor.start(task, run, member.name, Boolean(task.supervision?.managed));
+      taskSupervisor.start(task, run, member.name, true);
+      monitorAttempt(task, run);
       task.supervision = {
         ...task.supervision,
         phase: "returned",
@@ -1780,15 +4416,11 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       text: `↩️ 已打回「${task.title}」进入第 ${rework.round} 轮返工（${summaryParts.join(" · ")}）。${redeliverNote}`,
     });
 
-    try {
-      secretary.recordFeedback?.({
-        projectId: task.projectId,
-        taskId: task.id,
-        kind: "rework_rejected",
-        tags: cleanTags,
-        note: cleanReason,
-      });
-    } catch {}
+    if (rejectedBrief) secretary.trace.feedbackFor(rejectedBrief, "rejected", "task_rework");
+    else secretary.trace.recordFeedback({
+      projectId: task.projectId, taskId: task.id, runId: run?.id,
+      outcome: "rejected", intent: "rework_rejected", note: cleanReason,
+    });
 
     persist({
       type: "task.rejected_rework",
@@ -1946,58 +4578,75 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     }
   }
 
-  /** 若父节点下全部子节点均已完成，则向上级联将父节点自动标为 done */
-  function autoCompleteSatisfiedParents(childTask, approvedBy = "user") {
-    const completedParents = [];
-    let currentParentId = childTask?.parentId || null;
-    const guard = new Set();
-    while (currentParentId && !guard.has(currentParentId)) {
-      guard.add(currentParentId);
-      const parent = tasks.get(currentParentId);
-      if (!parent || parent.status === "done" || parent.status === "cancelled") break;
-      const children = [...tasks.values()].filter(
-        (t) => t.projectId === parent.projectId && t.parentId === parent.id && t.status !== "cancelled"
-      );
-      if (!children.length || !children.every((c) => c.status === "done")) break;
-      advanceTaskToPendingReview(parent);
-      const ev = parent.evidence || {
-        approvedBy,
-        summary: "全部子节点均已通过审批完成",
-        changedFiles: [],
-        outOfScopeFiles: [],
-        verifiedAt: new Date().toISOString(),
-      };
-      transitionTask(parent.id, "done", { confirmedBy: approvedBy, evidence: ev });
-      completedParents.push(parent.id);
-      currentParentId = parent.parentId || null;
-    }
-    return completedParents;
-  }
-
   /** 审批通过 AI 工作成果并将工程进度树节点更新为已完成 ✅ */
-  function approveTaskCompletion(taskId, { approvedBy = "user", summary = "" } = {}) {
+  function approveTaskCompletion(taskId, { approvedBy = "user", summary = "", runId, attemptId } = {}) {
     const task = tasks.get(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
-    if (approvedBy !== "user" && approvedBy !== "direct_trust") {
-      throw Object.assign(new Error("审批门禁拦截：仅允许用户审批或开启直接信任模式完成任务"), { statusCode: 403 });
+    if (task.status !== "done" && dispatchPipeline.active(taskId)) throw taskError("泳道任务请通过合并入口验收", 409);
+    const quorum = approvedBy === "crazy_quorum";
+    if (quorum) {
+      const run = currentRun(task);
+      const dispatch = run?.dispatches?.at(-1);
+      if (!canUseQuorum(task) || run.branch === projects.get(task.projectId)?.defaultBranch ||
+          runId !== run.id || !attemptId || attemptId !== task.supervision?.attemptId ||
+          attemptId !== dispatch?.attemptId || !task.evidence?.commitVerified) {
+        throw taskError("crazy_quorum 仅可验收当前 crazy 沙箱分支已核验的派工成果", 403);
+      }
+    } else if (approvedBy !== "user") {
+      throw taskError("审批门禁拦截：当前任务必须由用户显式确认", 403);
     }
     if (task.status === "done") {
-      return { ok: true, alreadyDone: true, task, unlocked: [], autoCompletedParents: [] };
+      return { ok: true, alreadyDone: true, task, unlocked: [], autoCompletedParents: [], autoCompletedChildren: [] };
     }
 
+    guardReviewedCommit(task);
     advanceTaskToPendingReview(task);
     const prevEvidence = task.evidence || {};
+    let gitSnap = null;
+    const activeRun = (task.runs || []).find((r) => r.id === task.activeRunId) || (task.runs || []).at(-1) || null;
+    if (activeRun?.worktreePath && isGitRepository(activeRun.worktreePath)) {
+      try {
+        const sc = collectDiffAndScope(activeRun.worktreePath, {
+          baseCommit: activeRun.baseCommit,
+          allowedPaths: task.contract?.allowedPaths || [],
+          forbiddenPaths: task.contract?.forbiddenPaths || [],
+        });
+        const st = collectFileStats(activeRun.worktreePath, {
+          baseCommit: activeRun.baseCommit,
+          changedFiles: sc.changedFiles,
+          outOfScopeFiles: sc.outOfScopeFiles,
+          forbiddenHits: sc.forbiddenHits,
+        });
+        gitSnap = {
+          ...sc,
+          ...st,
+          baseCommit: activeRun.baseCommit || "",
+          headCommit: getHeadCommit(activeRun.worktreePath),
+        };
+      } catch {}
+    }
     const evidence = {
       ...prevEvidence,
+      ...(gitSnap || {}),
       approvedBy,
       summary: scrubSecrets(String(summary || prevEvidence.summary || "用户审批通过 AI 工作成果")).slice(0, 600),
-      changedFiles: Array.isArray(prevEvidence.changedFiles) ? prevEvidence.changedFiles : [],
-      outOfScopeFiles: Array.isArray(prevEvidence.outOfScopeFiles) ? prevEvidence.outOfScopeFiles : [],
+      changedFiles: gitSnap?.changedFiles || (Array.isArray(prevEvidence.changedFiles) ? prevEvidence.changedFiles : []),
+      outOfScopeFiles: gitSnap?.outOfScopeFiles || (Array.isArray(prevEvidence.outOfScopeFiles) ? prevEvidence.outOfScopeFiles : []),
       verifiedAt: new Date().toISOString(),
     };
 
-    const tr = transitionTask(task.id, "done", { confirmedBy: approvedBy, evidence });
-    const autoCompletedParents = autoCompleteSatisfiedParents(tr.task, approvedBy);
+    const prevApproveCs = task.completionSource, prevApproveCm = task.completionMeta;
+    applyCompletionAnnotation(task, { approvalMode: "manual_review", headCommit: gitSnap?.headCommit || "" });
+    let tr;
+    try {
+      tr = transitionTask(task.id, "done", { confirmedBy: approvedBy, evidence, [completionDecision]: true });
+    } catch (err) {
+      if (prevApproveCs === undefined) delete task.completionSource; else task.completionSource = prevApproveCs;
+      if (prevApproveCm === undefined) delete task.completionMeta; else task.completionMeta = prevApproveCm;
+      throw err;
+    }
+    const autoCompletedParents = [];
+    const autoCompletedChildren = [];
     syncProjectTreeHtmlIfNeeded(task.projectId, `任务「${task.title}」已通过审批并标为完成`);
 
     persist({
@@ -2007,6 +4656,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       approvedBy,
       unlocked: tr.unlocked,
       autoCompletedParents,
+      autoCompletedChildren,
     });
     const projState = listProjectTasks(task.projectId);
     onEvent?.("task.updated", {
@@ -2016,6 +4666,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       progress: projState.progress,
       unlocked: tr.unlocked,
       autoCompletedParents,
+      autoCompletedChildren,
     });
     return {
       ok: true,
@@ -2023,12 +4674,139 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       unlocked: tr.unlocked,
       dominoUnlocked: tr.dominoUnlocked || [],
       autoCompletedParents,
+      autoCompletedChildren,
       progress: projState.progress,
     };
   }
 
+  /** M2 批次托管核验：只读硬条件检查 + 私有 Symbol 受信通道进入 done（绝不伪造 confirmedBy:"user"） */
+  function tryAutoCompleteBatchTask(taskId, batchId) {
+    const task = tasks.get(taskId);
+    if (!task || task.status !== "pending_review") return { outcome: "wait_precheck", reason: "等待子任务进入待验收状态…" };
+    if ((task.kind || "code") !== "code") {
+      return { outcome: "wait_manual", reason: "非代码类型子任务按规则需人工验收，审批通过后自动执行下一项" };
+    }
+    const ev = task.evidence || {};
+    if (ev.commitVerified !== true || !ev.headCommit || ev.attemptId !== task.supervision?.attemptId || ev.runId !== task.activeRunId) {
+      return { outcome: "wait_precheck", reason: "等待本轮有效提交核验完成…" };
+    }
+    if (ev.scopeBlocked || ev.forbiddenHits?.length || ev.outOfScopeFiles?.length) {
+      return { outcome: "failed", reason: "Scope Guard 检测到越界或禁区改动，禁止批次自动完成" };
+    }
+    const pc = task.precheck;
+    if (!pc || pc.head !== ev.headCommit || pc.status === "idle" || pc.status === "running") {
+      if (!pc || pc.status !== "running" || pc.head !== ev.headCommit) {
+        try { prereviewProbe.trigger(taskId, { force: pc?.head !== ev.headCommit, source: "batch_auto_verify" }); } catch {}
+      }
+      return { outcome: "wait_precheck", reason: `第 ${task.title} 项正在运行测试、范围与密钥预检…` };
+    }
+    if (pc.status !== "passed" || pc.checks?.verify?.status !== "passed" ||
+        pc.checks?.scope?.status !== "passed" || pc.checks?.secrets?.status !== "passed") {
+      if (pc.status === "passed" && pc.checks?.verify?.status === "skipped") {
+        return { outcome: "wait_manual", reason: "该子任务契约未配置 verifyCommands，为保证质量请人工验收后接续下一项" };
+      }
+      const failed = pc.failedChecks?.length ? pc.failedChecks.join("、") : "verify";
+      return { outcome: "failed", reason: `预检未通过（${failed}）` };
+    }
+    try {
+      guardReviewedCommit(task);
+    } catch {
+      return { outcome: "wait_precheck", reason: "送审后工作区或分支有变化，等待重新核验提交…" };
+    }
+
+    const prevEvidence = task.evidence;
+    const nextEvidence = {
+      ...prevEvidence,
+      batchId,
+      approvedBy: "batch_policy",
+      summary: scrubSecrets(`由大节点顺序批次托管核验通过（预检全绿，commit ${String(ev.headCommit).slice(0, 10)}）`).slice(0, 600),
+      verifiedAt: new Date().toISOString(),
+    };
+    const prevCs = task.completionSource, prevCm = task.completionMeta;
+    applyCompletionAnnotation(task, { batchId, approvalMode: "batch_auto_verify", headCommit: ev.headCommit });
+    try {
+      transitionTask(task.id, "done", {
+        confirmedBy: "batch_policy", batchId, evidence: nextEvidence, [completionDecision]: true,
+      });
+    } catch (err) {
+      task.evidence = prevEvidence;
+      if (prevCs === undefined) delete task.completionSource; else task.completionSource = prevCs;
+      if (prevCm === undefined) delete task.completionMeta; else task.completionMeta = prevCm;
+      return { outcome: "failed", reason: "完成门禁拒绝：" + String(err?.message || err).slice(0, 200) };
+    }
+    interactionBroker.invalidateDelivery(task.id);
+    syncProjectTreeHtmlIfNeeded(task.projectId, `任务「${task.title}」由顺序批次核验完成（完成AI）`);
+    persist({ type: "task.batch_auto_completed", projectId: task.projectId, taskId: task.id, batchId, attemptId: task.supervision?.attemptId, headCommit: ev.headCommit });
+    appendChatMessage({
+      projectId: task.projectId, taskId: task.id, role: "system", sender: "ProjectShow 批次托管", channel: "batch",
+      text: `任务「${task.title}」已通过批次托管核验并标注「完成AI」（commit ${String(ev.headCommit).slice(0, 10)}）。`,
+    });
+    const projState = listProjectTasks(task.projectId);
+    onEvent?.("task.updated", { projectId: task.projectId, task, tasks: projState.tasks, progress: projState.progress });
+    return { outcome: "completed", headCommit: ev.headCommit };
+  }
+
+  subtreeRunner = createSubtreeBatchRunner({
+    batches: subtreeBatches,
+    getTask: id => tasks.get(id),
+    listTasks: tasksForDispatch,
+    getMember: ref => {
+      const m = resolveMemberRef(ref);
+      return m && m.enabled !== false ? m : null;
+    },
+    dispatchLeaf: (taskId, { memberId, baseRefOverride }) => taskSupervisor.dispatch(taskId, {
+      memberId, mode: "develop", baseRefOverride, [subtreeBatchToken]: true,
+    }),
+    tryAutoComplete: tryAutoCompleteBatchTask,
+    markManualAiDone: (taskId, batchId) => {
+      const task = tasks.get(taskId);
+      if (!task || task.completionSource === "ai") return;
+      applyCompletionAnnotation(task, { batchId, approvalMode: "manual_review" });
+      task.completionSource = "ai";
+      persist();
+      syncProjectTreeHtmlIfNeeded(task.projectId, `任务「${task.title}」已完成并标注完成AI`);
+      onEvent?.("task.updated", { task });
+    },
+    unlockDependencies: (projectId) => {
+      const projTasks = [...tasks.values()].filter(t => t.projectId === projectId);
+      const unlocked = unlockSatisfiedTasks(projTasks);
+      if (unlocked.length) {
+        persist({ type: "task.unlocked", projectId, unlocked });
+        onEvent?.("task.updated", { projectId, unlocked });
+      }
+    },
+    stopCurrentTask: (taskId, reason) => stopTask(taskId, { reason }),
+    markVerifyFailed: (taskId, reason) => {
+      const task = tasks.get(taskId);
+      if (!task) return;
+      if (task.status === "pending_review") transitionTask(task.id, "verify_failed", { runId: task.activeRunId });
+      persist({ type: "task.verify_failed", projectId: task.projectId, taskId: task.id, reason: String(reason || "").slice(0, 300) });
+      onEvent?.("task.updated", { task });
+    },
+    getBaseStartCommit: (projectId) => {
+      const proj = projects.get(projectId);
+      return proj?.rootPath && isGitRepository(proj.rootPath) ? getHeadCommit(proj.rootPath) : "";
+    },
+    persist,
+    emit: (type, payload) => onEvent?.(type, payload),
+    log: ({ projectId, taskId, text }) => appendChatMessage({
+      projectId, taskId, role: "system", sender: "ProjectShow 顺序批次", channel: "batch", text,
+    }),
+  });
+
   /** 审批交互请求并联动工程树状态（delivery_approval 通过时自动将对应任务标为 ✅ 完成） */
   function resolveInteractionAndSync(requestId, decisionPayload = {}) {
+    if (decisionPayload.decidedBy && !["user", "direct_trust"].includes(decisionPayload.decidedBy)) {
+      throw taskError("审批身份无效", 403);
+    }
+    const pending = interactionBroker.listPending().find(item => item.requestId === requestId);
+    if (pending?.kind === "delivery_approval") {
+      const task = tasks.get(pending.taskId);
+      if (task && (task.status !== "pending_review" || (pending.runId || null) !== (task.activeRunId || null) ||
+          (task.supervision?.requestId && task.supervision.requestId !== requestId))) {
+        return { ok: false, statusCode: 409, error: "成果审批已过期" };
+      }
+    }
     const resolved = interactionBroker.resolve(requestId, decisionPayload);
     if (!resolved.ok) return resolved;
 
@@ -2038,7 +4816,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       const task = tasks.get(rec.taskId);
       if (["approve", "allow_once", "allow_worktree_pattern"].includes(action) && task) {
         const completion = approveTaskCompletion(rec.taskId, {
-          approvedBy: decisionPayload.decidedBy === "direct_trust" ? "direct_trust" : "user",
+          approvedBy: "user",
           summary: decisionPayload.replyText || rec.detail || "",
         });
         appendChatMessage({
@@ -2066,25 +4844,37 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     return resolved;
   }
 
-  /** 切换审批权限模式（require_approval 需要审批 | direct_trust 直接信任） */
+  /** 切换审批权限模式（require_approval 需要审批 | direct_trust 直接信任，持续生效直至用户切回） */
   function setApprovalPolicy(policy) {
     if (!ALLOWED_APPROVAL_POLICIES.has(policy)) {
       throw Object.assign(new Error(`非法审批权限模式: ${policy}（仅支持 require_approval 或 direct_trust）`), { statusCode: 400 });
     }
     updateUiLayout({ approvalPolicy: policy });
-    let autoApproved = [];
     const completedTaskIds = [];
+    const autoMergeQueuedTaskIds = [];
+    const autoApproved = policy === "direct_trust" ? interactionBroker.autoApprovePendingByPolicy() : [];
     if (policy === "direct_trust") {
-      autoApproved = interactionBroker.autoApprovePendingByPolicy();
-      for (const rec of autoApproved) {
-        if (rec.kind === "delivery_approval" && rec.taskId && tasks.has(rec.taskId)) {
-          try {
-            const comp = approveTaskCompletion(rec.taskId, {
-              approvedBy: "direct_trust",
-              summary: "已切换为直接信任模式，自动放行成果审批",
-            });
-            if (comp.ok) completedTaskIds.push(rec.taskId);
-          } catch {}
+      directTrustBlockedHead.clear();
+      for (const task of tasks.values()) {
+        if (task.status !== "pending_review") continue;
+        const run = task.runs.find(r => r.id === task.activeRunId) || task.runs.at(-1) || null;
+        const isGitWt = Boolean(run?.worktreePath && isGitRepository(run.worktreePath));
+        const isCreativeWt = Boolean(run?.worktreePath && (run.sandboxMode === "creative_sandbox" || isCreativeSandbox(run.worktreePath)));
+        if (dispatchPipeline.active(task.id)) {
+          if (scheduleDirectTrustAutoMerge(task.id, "policy_switched")) autoMergeQueuedTaskIds.push(task.id);
+        } else if (isGitWt) {
+          const head = task.evidence?.headCommit || (() => { try { return getHeadCommit(run.worktreePath); } catch { return ""; } })();
+          const pc = task.precheck;
+          if (pc && head && pc.head === head && pc.status === "passed" &&
+              pc.checks?.scope?.status === "passed" && pc.checks?.secrets?.status === "passed" &&
+              pc.checks?.verify?.status !== "failed") {
+            if (scheduleDirectTrustAutoMerge(task.id, "policy_switched")) autoMergeQueuedTaskIds.push(task.id);
+          } else {
+            try { prereviewProbe.trigger(task.id, { force: pc?.head !== head, source: "direct_trust_switch" }); } catch {}
+            autoMergeQueuedTaskIds.push(task.id);
+          }
+        } else if (isCreativeWt) {
+          if (scheduleDirectTrustAutoMerge(task.id, "policy_switched")) autoMergeQueuedTaskIds.push(task.id);
         }
       }
     }
@@ -2093,17 +4883,20 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       approvalPolicy: policy,
       autoApprovedCount: autoApproved.length,
       completedTaskIds,
+      autoMergeQueuedTaskIds,
     });
     onEvent?.("approval.policy", {
       approvalPolicy: policy,
       autoApprovedCount: autoApproved.length,
       completedTaskIds,
+      autoMergeQueuedTaskIds,
     });
     return {
       ok: true,
       approvalPolicy: policy,
       autoApprovedCount: autoApproved.length,
       completedTaskIds,
+      autoMergeQueuedTaskIds,
     };
   }
 
@@ -2370,14 +5163,23 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       for (const key of CONTRACT_LIST_FIELDS) {
         mergedContract[key] = contract[key]?.length ? contract[key] : (prev?.contract?.[key] || []);
       }
+      const { taskDifficulty: nextDifficulty, taskDirection: nextDirection } = taskScoring(item);
       next.set(id, {
         id, projectId, parentId: resolveId(item.parentId) || null,
         kind: prev?.kind || "code", title: item.title, status: gate.status,
         dependsOn: (item.dependsOn || []).map(resolveId),
+        difficulty: nextDifficulty,
+        direction: nextDirection,
         contract: mergedContract,
         assignee: prev?.assignee || null, assigneeRef: prev?.assigneeRef || null,
         activeRunId: prev?.activeRunId || null, runs: prev?.runs || [],
         evidence: prev?.evidence || null,
+        ...((item.completionSource || prev?.completionSource)
+          ? { completionSource: item.completionSource || prev.completionSource }
+          : {}),
+        ...((item.completionMeta || prev?.completionMeta)
+          ? { completionMeta: item.completionMeta || prev.completionMeta }
+          : {}),
         createdAt: prev?.createdAt || now, updatedAt: now,
       });
       if (gate.gated) downgraded.push({
@@ -2452,6 +5254,11 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       if (current) {
         const from = current.status;
         Object.assign(current, task);
+        // Map 更新已有键不会改变顺序。替换导入按候选树重排，保留运行中的对象引用。
+        if (mode === "replace") {
+          tasks.delete(task.id);
+          tasks.set(task.id, current);
+        }
         if (from !== current.status) taskSupervisor.onTransition(current, from, {});
       } else tasks.set(task.id, task);
     }
@@ -2863,6 +5670,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       return { ok: false, error: "写入步骤需要关联一个已登记的本机工程与任务节点" };
     }
     throwIfAborted(signal);
+    assertMemberEnabled(memberRegistry.get(member?.id) || member);
     let run = (task.runs || []).find((r) => r.id === task.activeRunId) || (task.runs || [])[(task.runs || []).length - 1] || null;
     const usable = Boolean(run && run.worktreePath && fs.existsSync(run.worktreePath));
     if (!usable) {
@@ -2979,6 +5787,11 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       appendChatMessage,
       executeDirectMemberRead,
       executeIsolatedMemberWrite,
+      mergeTools,
+      workspaceTools: {
+        list: () => workspaceToolRegistry.list(),
+        call: (name, args) => workspaceToolRegistry.call(name, args),
+      },
     },
   });
 
@@ -3005,7 +5818,14 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     commandId: requestedCommandId = "",
   } = {}) {
     const commandId = requestedCommandId || `cmd_${crypto.randomBytes(5).toString("hex")}`;
-    const label = String(message || "").trim().slice(0, 60) || "对话框指令";
+    // Guard even direct handoffs before broadcasting a command label,
+    // parsing file references or honoring bypassSecretary.
+    const text = String(message || "").trim();
+    if (safetyViolation(text)) {
+      const { result } = await secretary.intercept({ projectId, selectedTaskId, mode, message: text });
+      return { ...result, commandId };
+    }
+    const label = scrubSecrets(text).slice(0, 60) || "对话框指令";
     let run = null;
     try {
       run = commandRuns.begin({ id: commandId, projectId, label, mode });
@@ -3221,6 +6041,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
     // 统一解析目标成员（含显式 @成员 与 未加 @ 时的默认总规划 AI）
     const targetMember = parsed.memberId ? memberRegistry.get(parsed.memberId) : null;
+    if (targetMember && parsed.mode === "develop") assertMemberEnabled(targetMember);
     if (!targetMember) {
       const hasAnyMember = memberRegistry.list().length > 0;
       const text = hasAnyMember
@@ -3321,21 +6142,31 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
       };
     }
 
-    /** AI 完成当前选中任务后，按审批权限模式决定直接标记 ✅ 完成，或送入右侧审批中心等待用户确认 */
+    let selectedReceipt;
+    function guiCommandPrompt(prompt) {
+      if (parsed.treeIntent || parsed.mode !== "develop" || !selectedTask || !activeRun ||
+          (selectedTask.kind || "code") !== "code" || activeTaskDeliveries.has(selectedTask.id)) return prompt;
+      selectedReceipt = guiCodeReceipt(selectedTask, activeRun, prompt);
+      return selectedReceipt.prompt;
+    }
+
+    /** 对话成果一律送入审批中心。 */
     function finalizeTaskDelivery(replyText, { delivery = null } = {}) {
       if (parsed.treeIntent || !selectedTask) return null;
       const curTask = tasks.get(selectedTask.id);
       if (curTask !== selectedTask || curTask.supervision?.attemptId !== selectedAttempt ||
           activeTaskDeliveries.has(curTask.id) || (projectId && curTask.projectId !== projectId)) return null;
-      if (curTask.status === "done" || curTask.status === "cancelled") return null;
+      if (curTask.status === "done" || curTask.status === "cancelled" || curTask.supervision?.git) return null;
       if (awaitingGuiReply(delivery) || !String(replyText || "").trim()) return null;
+      if (delivery && (curTask.kind || "code") === "code") {
+        replyText = selectedReceipt?.accept(replyText);
+        if (!replyText) return null;
+      }
       if (!curTask.assignee) curTask.assignee = targetMember.name;
       const result = taskSupervisor.feedback(curTask, replyText, targetMember.name);
       return {
         ...result,
-        notice: result.completed
-          ? `\n\n⚡ 直接信任模式：无需人工审批，工程进度树「${curTask.title}」已自动标记为 ✅ 完成。`
-          : `\n\n🛡 需要审批模式：已在右侧「审批中心」生成成果审批单，点击审批通过后「${curTask.title}」将自动标为 ✅ 完成。`,
+        notice: `\n\n🛡 已在审批中心生成「${curTask.title}」的成果审批单，等待用户验收。`,
       };
     }
 
@@ -3390,6 +6221,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         (treeSync?.applied
           ? `\n\n✅ 已自动解析并同步 ${treeSync.taskCount} 个工程进度树节点，且已生成辅助 HTML：${treeSync.htmlRelPath}`
           : "") + (taskDelivery?.notice || "");
+      const apiRecovery = !chatRes.ok
+        ? await maybeBuildChannelRecovery({ projectId, task: selectedTask, member: targetMember, result: chatRes, prompt: promptBody })
+        : null;
       const replyMessage = appendChatMessage({
         projectId,
         role: "assistant",
@@ -3403,6 +6237,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         latencyMs: chatRes.latencyMs || null,
         text: chatRes.ok ? `${chatRes.reply}${suffix}` : `调用失败：${chatRes.error}`,
         treeSync,
+        ...(apiRecovery
+          ? { secretaryCard: { cardType: "channel_recovery_card", turnId: apiRecovery.turnId, recovery: apiRecovery.recovery } }
+          : {}),
       });
       return {
         ok: chatRes.ok,
@@ -3410,6 +6247,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         chat: chatRes,
         projectTree: treeSync,
         taskDelivery,
+        ...(apiRecovery ? { channelRecovery: apiRecovery.recovery, recoveryTurnId: apiRecovery.turnId } : {}),
         userMessage,
         replyMessage,
       };
@@ -3441,7 +6279,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
       const isAuthErr = !chatRes.ok && /MISSING_CREDENTIAL|ACCOUNT_SIGN_IN_REQUIRED|Authentication required/i.test(chatRes.error || "");
       if (isAuthErr && targetMember.launchTarget) {
-        const guiPrompt = project || parsed.treeIntent ? workspaceFullPrompt : promptBody;
+        const guiPrompt = guiCommandPrompt(project || parsed.treeIntent ? workspaceFullPrompt : promptBody);
         const guiRes = await pushToGuiClient(targetMember, {
           prompt: guiPrompt,
           autoSend: guiAutoSend !== false,
@@ -3531,6 +6369,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         (treeSync?.applied
           ? `\n\n✅ 已自动解析并同步 ${treeSync.taskCount} 个工程进度树节点，且已生成辅助 HTML：${treeSync.htmlRelPath}`
           : "") + (taskDelivery?.notice || "");
+      const cliRecovery = !chatRes.ok
+        ? await maybeBuildChannelRecovery({ projectId, task: selectedTask, member: targetMember, result: chatRes, prompt: promptBody })
+        : null;
       const replyMessage = appendChatMessage({
         projectId,
         role: "assistant",
@@ -3545,6 +6386,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         text: chatRes.ok ? `${chatRes.reply}${suffix}` : `执行未返回结果：${chatRes.error}`,
         readyPrompt: !chatRes.ok && targetMember.launchTarget ? workspaceFullPrompt : null,
         treeSync,
+        ...(cliRecovery
+          ? { secretaryCard: { cardType: "channel_recovery_card", turnId: cliRecovery.turnId, recovery: cliRecovery.recovery } }
+          : {}),
       });
       return {
         ok: chatRes.ok,
@@ -3552,6 +6396,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         chat: chatRes,
         projectTree: treeSync,
         taskDelivery,
+        ...(cliRecovery ? { channelRecovery: cliRecovery.recovery, recoveryTurnId: cliRecovery.turnId } : {}),
         userMessage,
         replyMessage,
       };
@@ -3559,9 +6404,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
     // 3. L1 独立桌面 GUI 客户端：始终携带工作区边界约束，无切窗静默推送并自动解析工程树
     if (targetMember.kind === "gui") {
-      const pushPrompt = project || selectedTask || parsed.fileRefs?.length || parsed.treeIntent
+      const pushPrompt = guiCommandPrompt(project || selectedTask || parsed.fileRefs?.length || parsed.treeIntent
         ? workspaceFullPrompt
-        : promptBody;
+        : promptBody);
       const pushRes = await pushToGuiClient(targetMember, {
         prompt: pushPrompt,
         autoSend: guiAutoSend !== false,
@@ -3629,6 +6474,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
           ? `\n\n✅ 已自动解析并同步 ${treeSync.taskCount} 个工程进度树节点，且已生成辅助 HTML：${treeSync.htmlRelPath}`
           : "") + (taskDelivery?.notice || "");
 
+      const guiRecovery = (!pushRes.ok || pushRes.needsAccessibility || pushRes.delivery === "needs_accessibility")
+        ? await maybeBuildChannelRecovery({ projectId, task: selectedTask, member: targetMember, result: pushRes, prompt: pushPrompt })
+        : null;
       const replyMessage = appendChatMessage({
         projectId,
         role: "assistant",
@@ -3646,6 +6494,9 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         text: pushRes.ok ? `${pushRes.reply}${suffix}` : `无切窗推送未完成：${pushRes.error}`,
         readyPrompt: pushRes.ok && pushRes.delivery === "ax_replied" ? null : pushPrompt,
         treeSync,
+        ...(guiRecovery
+          ? { secretaryCard: { cardType: "channel_recovery_card", turnId: guiRecovery.turnId, recovery: guiRecovery.recovery } }
+          : {}),
       });
       return {
         ok: pushRes.ok,
@@ -3653,6 +6504,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         chat: { ...pushRes, memberId: targetMember.id },
         projectTree: treeSync,
         taskDelivery,
+        ...(guiRecovery ? { channelRecovery: guiRecovery.recovery, recoveryTurnId: guiRecovery.turnId } : {}),
         userMessage,
         replyMessage,
       };
@@ -3683,18 +6535,47 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
 
   // 后台 GUI 任务完成监测器：当推送后目标客户端仍在思考/生成或仅呈现无意义中间态时，后台静默轮询并在确认任务结束后自动回传
   const activeGuiWatchers = new Map();
-  async function watchGuiResult(member, prompt, signal) {
-    // 同一个成员的 GUI 只暴露最新对话，新一轮取代旧轮，禁止串回其他任务。
-    activeGuiWatchers.get(member.id)?.abort();
+  async function watchGuiResult(member, prompt, signal, activity) {
+    // 每个任务 attempt（或每次手动对话）拥有独立 watcher 槽位，绝不再按 member.id 互相中止。
+    const wKey = activity?.watcherKey || `manual:${member.id}`;
+    activeGuiWatchers.get(wKey)?.abort();
     const controller = new AbortController();
-    activeGuiWatchers.set(member.id, controller);
+    activeGuiWatchers.set(wKey, controller);
     try {
-      return await waitForGuiResult(
-        () => readLatestFromGuiClient(member, { maxBlocks: 24, prompt, dryRun: dryRunLaunch }),
-        signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
+      const combined = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+      const read = activity ? readGuiTask : readLatestFromGuiClient;
+      const useSessionRead = Boolean(activity?.sessionAnchor) && guiMultiWindow &&
+        (readGuiTask === readLatestFromGuiClient || Boolean(readGuiSessionTask));
+      const readOnce = async (pollSignal) => {
+        if (useSessionRead) {
+          const sRes = await (readGuiSessionTask || readLatestFromGuiClientSession)(member, {
+            sessionAnchor: activity.sessionAnchor, allowPrimaryFallback: Boolean(activity.allowPrimaryFallback),
+            maxBlocks: 24, prompt, dryRun: dryRunLaunch, signal: pollSignal,
+          });
+          if (!sRes?.ok) return { ok: false };
+          return {
+            ok: true, text: sRes.text || "", suppressed: Boolean(sRes.suppressed),
+            completionCheck: sRes.completionCheck,
+            delivery: sRes.suppressed ? "ax_sent_pending_reply" : "ax_replied",
+          };
+        }
+        return read(member, { maxBlocks: 24, prompt, dryRun: dryRunLaunch, signal: pollSignal });
+      };
+      const poll = pollSignal => waitForGuiResult(
+        async () => {
+          const result = await readOnce(pollSignal);
+          if (!activity?.receipt || !result?.ok || result.suppressed) return result;
+          if (result.completionCheck?.isTaskCompleted === false || awaitingGuiReply(result.delivery)) return null;
+          const text = activity.receipt.accept(result.text);
+          return text ? { ...result, text } : null;
+        },
+        pollSignal, activity ? { interval: guiPolling.interval, attempts: Infinity } : undefined,
       );
+      return activity
+        ? await waitWithGuiActivity(poll, { ...guiPolling, ...activity, signal: combined })
+        : await poll(combined);
     } finally {
-      if (activeGuiWatchers.get(member.id) === controller) activeGuiWatchers.delete(member.id);
+      if (activeGuiWatchers.get(wKey) === controller) activeGuiWatchers.delete(wKey);
     }
   }
 
@@ -3926,6 +6807,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
   // 启动即执行三路对账（持久化档案 vs 真实 OS PID vs Git worktree）
   const reconciliationReport = reconcileOnStartup({
     tasks,
+    onDispatch: recordDispatch,
     onTransition: (taskId, nextStatus, ctx) => {
       try {
         transitionTask(taskId, nextStatus, ctx);
@@ -3933,19 +6815,50 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     },
     onAudit: (ev) => storage.appendEvent(ev),
   });
+  const lostDispatches = reconciliationReport.filter(entry => entry.action === "dispatch_lost");
+  if (lostDispatches.length) {
+    persist();
+    for (const entry of lostDispatches) {
+      onEvent?.("dispatch.lost", { ...entry, dispatchId: entry.attemptId, status: "lost" });
+    }
+  }
+
+  // 直接信任模式启动恢复：若重启前已有预检全绿的待验收任务，延迟接续自动合并闭环
+  if (getApprovalPolicy() === "direct_trust") {
+    const startupTimer = setTimeout(() => {
+      directTrustTimers.delete(startupTimer);
+      if (orchestratorDisposed || getApprovalPolicy() !== "direct_trust") return;
+      for (const task of tasks.values()) {
+        if (task.status !== "pending_review") continue;
+        const run = task.runs.find(r => r.id === task.activeRunId) || task.runs.at(-1) || null;
+        if (!run?.worktreePath || !isGitRepository(run.worktreePath)) continue;
+        const head = task.evidence?.headCommit || (() => { try { return getHeadCommit(run.worktreePath); } catch { return ""; } })();
+        const pc = task.precheck;
+        if (pc && head && pc.head === head && pc.status === "passed" &&
+            pc.checks?.scope?.status === "passed" && pc.checks?.secrets?.status === "passed" &&
+            pc.checks?.verify?.status !== "failed") {
+          scheduleDirectTrustAutoMerge(task.id, "startup_resume");
+        }
+      }
+    }, 600);
+    startupTimer.unref?.();
+    directTrustTimers.add(startupTimer);
+  }
 
   // 工作区客观遥测引擎（fs.watch + 防抖 git diff/numstat + allowedPaths 越界红灯）
   workspaceTelemetry = createWorkspaceTelemetry({
+    dataDir,
+    isCheckingOut: id => checkingOut(id) || selections.has(id),
+    sampleWorkspace: workspaceToolRegistry.sample,
+    invalidateStats: workspaceToolRegistry.invalidateStats,
     getTaskCost: tokenLedger.getTaskCost,
     onFuse: (task, fuse) => stopTask(task.id, { reason: "thrashing_fuse", fuse }),
-    getProject: (id) => projects.get(id) || null,
-    listProjectTasks: (id) => {
-      try {
-        return listProjectTasks(id);
-      } catch {
-        return { tasks: [] };
-      }
+    getProject: id => {
+      const p = projects.get(id);
+      return p && workspaceAvailable(p) ? p : null;
     },
+    // Watchers only need task records, not progress or tree HTML metadata.
+    listProjectTasks: id => ({ tasks: [...tasks.values()].filter(task => task.projectId === id) }),
     getTask: (id) => tasks.get(id) || null,
     getLedgerSummary: (projectId) => {
       try {
@@ -3959,9 +6872,40 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     },
   });
 
+  for (const task of tasks.values()) {
+    const run = task.runs?.find(r => r.id === task.activeRunId);
+    if (!run || run.stoppedAt || !task.supervision || task.supervision.runId !== run.id) continue;
+    if ((task.kind || "code") !== "code") {
+      if (task.status === "pending_review" && run.dispatches?.at(-1)?.attemptId === task.supervision.attemptId) {
+        taskSupervisor.restoreReview(task);
+      }
+      continue;
+    }
+    if (task.status === "running" && run.delivery?.channel === "gui_bridge") {
+      task.supervision.managed = true;
+      task.supervision.phase = "awaiting_commit";
+      run.delivery.awaitingCommit = true;
+      task.evidence = null;
+      delete task.recovered;
+    }
+    if (task.status === "running" || (task.status === "pending_review" && task.evidence?.commitVerified)) {
+      run.commitBase ||= run.baseCommit;
+      if (task.status === "pending_review") {
+        try {
+          guardReviewedCommit(task);
+          taskSupervisor.restoreReview(task);
+        } catch { /* The monitor will recheck stale or unavailable worktrees. */ }
+      }
+      commitMonitor.watch(task, run);
+    }
+  }
+
   for (const id of new Set([...tasks.values()].filter(t => t.status === "running" && t.activeRunId).map(t => t.projectId))) {
     workspaceTelemetry.watchProject(id);
   }
+  dispatchPipeline.restore();
+  try { subtreeRunner.restoreOnStartup(); } catch {}
+  try { guiSessionScheduler?.restoreOnStartup({ deferMs: 500 }); } catch {}
 
   // 灵感记录、内嵌 Agent 整理、提醒计数与任务树孵化存储
   const inspirationStore = createInspirationStore({ dataDir, onEvent });
@@ -4005,6 +6949,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
   }
 
   async function dispatchInspirationToTree(id, { target = "local_assistant", memberId = "", mode = "merge", projectId = "" } = {}) {
+    if (target === "member") assertMemberEnabled(resolveMemberRef(memberId));
     return inspirationStore.dispatchToTaskTree(id, {
       target,
       memberId,
@@ -4026,12 +6971,16 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     tokenLedger,
     secretary,
     workspaceTelemetry,
+    workspaceMemory,
+    workspaceToolRegistry,
+    workspaceTools: workspaceToolRegistry,
     inspirationStore,
     memberRegistry,
     interactionBroker,
     commandRouter,
     cliRunner,
     reconciliationReport,
+    streamProgress,
     findProjectByRootPath,
     registerProject,
     listProjects,
@@ -4039,8 +6988,24 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     getProjectFiles,
     getProjectFile,
     getProjectFileRaw,
+    getProjectFileForEdit,
+    saveProjectFile,
+    saveProjectFileAsVersion,
+    listProjectFileRevisions,
+    getProjectFileRevision,
+    createProjectFileRevision,
+    restoreProjectFileRevision,
+    listProjectAnnotations,
+    createProjectAnnotation,
+    updateProjectAnnotation,
+    deleteProjectAnnotation,
+    cleanupCreativeSandbox: (projectId, sandboxPath) => cleanupCreativeSandbox(requireWorkspace(projectId).rootPath, sandboxPath),
+    createProjectHandoff,
+    listProjectHandoffs,
+    getProjectHandoff,
     listProjectTasks,
     getModelAffinity,
+    previewPoolRebalance,
     createTask,
     updateTask,
     deleteTask,
@@ -4052,23 +7017,49 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     claimTask,
     getTaskContext,
     buildTaskDispatchPrompt,
+    buildTaskDispatchPrompt,
     deliverTaskToMember,
+    handoffTaskToMember,
     dispatchTaskToMember,
+    dispatchHttp,
     stopTask,
     withdrawTask,
+    recoverFailedTask,
     verifyTaskScope,
+    submitWorktree,
     getTaskReview,
     getDeliveryDrafts,
     getTaskFileDiff,
+    getProjectChanges,
+    getProjectFileDiff,
+    getProjectCodeStats,
+    listWorkspaceTools: () => workspaceToolRegistry.list(),
+    callWorkspaceTool: (name, args) => workspaceToolRegistry.call(name, args),
+    getWorkspaceDirectory,
+    getWorkspaceOverview,
+    markWorkspaceAccessed,
     runTaskVerifyCommands,
     generateTaskReviewBrief,
     getTaskPrecheck: (taskId) => prereviewProbe.getReport(taskId),
     triggerTaskPrecheck: (taskId, options = {}) => prereviewProbe.trigger(taskId, options),
     checkpointTaskRun,
+    resubmitTaskForReview,
     dryRunMergeRadar,
     scanProjectConflictRadar,
-    getProjectTelemetry: (id, opts) => workspaceTelemetry.getProjectTelemetry(id, opts),
-    watchProjectTelemetry: (id) => workspaceTelemetry.watchProject(id),
+    getProjectTelemetry: (id, opts) => workspaceTelemetry.getProjectTelemetry(requireWorkspace(id).id, opts),
+    watchProjectTelemetry(id, opts) {
+      const project = requireWorkspace(id);
+      if (opts?.selected) scheduleWarm(project);
+      if (opts?.selected && opts.interactive && largeCheckout(project.rootPath)) {
+        const scan = watchSelection(project, opts.cancelled);
+        checkouts.protectSelection(scan);
+        selections.set(id, scan);
+        return scan.finally(() => {
+          if (selections.get(id) === scan) selections.delete(id);
+        });
+      }
+      return workspaceTelemetry.watchProject(id, opts);
+    },
     refreshTaskTelemetry: (id) => workspaceTelemetry.refreshTaskTelemetry(id),
     listInspirations,
     createInspiration,
@@ -4078,12 +7069,40 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     dispatchInspirationToTree,
     getUiLayout,
     updateUiLayout,
+    getOnboardingStatus,
+    getEffectiveWorkspaceProfile,
+    updateProjectWorkspaceProfile,
     getApprovalPolicy,
     setApprovalPolicy,
     approveTaskCompletion,
     resolveInteractionAndSync,
     mergeTask,
+    directTrustCompleteTask,
     rejectTaskRework,
+    dispatchPipeline,
+    listDirectDependents(taskId) {
+      if (!tasks.has(taskId)) throw taskError("任务不存在", 404);
+      return listDirectDependents([...tasks.values()], taskId);
+    },
+    previewSubtreeBatch: (taskId, body = {}) => subtreeRunner.preview(taskId, { includeDraft: body.includeDraft !== false }),
+    startSubtreeBatch: (taskId, body = {}) => subtreeRunner.start({
+      rootTaskId: taskId,
+      memberId: body.memberId || "",
+      approvalMode: body.approvalMode || "batch_auto_verify",
+      includeDraft: body.includeDraft !== false,
+      createdBy: "user",
+      idempotencyKey: String(body.idempotencyKey || ""),
+    }),
+    pauseSubtreeBatch: (batchId) => subtreeRunner.pause(batchId),
+    resumeSubtreeBatch: (batchId) => subtreeRunner.resume(batchId),
+    retrySubtreeBatch: (batchId) => subtreeRunner.retry(batchId),
+    skipSubtreeBatch: (batchId, body = {}) => subtreeRunner.skip(batchId, { confirm: body.confirm === true }),
+    stopSubtreeBatch: (batchId, body = {}) => subtreeRunner.stop(batchId, { stopCurrent: body.stopCurrent === true }),
+    listSubtreeBatches: (projectId) => subtreeRunner.listForProject(projectId),
+    getTaskSubtreeBatch: (taskId) => subtreeRunner.getForRoot(taskId),
+    listGuiSessionQueue: (projectId) => guiSessionScheduler.listQueue(projectId),
+    cancelGuiSessionQueue: (taskId) => guiSessionScheduler.cancelQueued(taskId),
+    prioritizeGuiSessionQueue: (taskId) => guiSessionScheduler.prioritizeQueued(taskId),
     upsertMember,
     saveMemberIcon,
     deleteMember,
@@ -4096,6 +7115,7 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     previewProjectTreeFromHtml,
     importProjectTreeFromHtml,
     refreshProjectTreeFromBoundHtml,
+    syncProjectTreeHtmlNow: (projectId, summary = "") => syncProjectTreeHtmlIfNeeded(projectId, summary),
     getProjectTreeHtmlFile,
     pushGuiMember,
     readGuiMemberReply,
@@ -4105,7 +7125,30 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
     listMessages,
     clearMessages,
     recallMessage,
+    warRoomBus,
+    postWarRoomMessage,
+    getWarRoomMessage,
+    listWarRoomMessages,
+    getWarRoomDecision,
+    listWarRoomDecisions,
+    getWarRoomTopic,
+    listWarRoomTopics,
+    crazyScheduler,
+    startCrazySession: (input) => crazyScheduler.startSession(input),
+    getCrazySession: (id) => crazyScheduler.getSession(id),
+    getCrazySessionDiff: (id, opts) => crazyScheduler.getSessionDiff(id, opts),
+    listCrazySessions: (query) => crazyScheduler.listSessions(query),
+    stopCrazySession: (id, opts) => crazyScheduler.stopSession(id, opts),
     dispose: () => {
+      crazyScheduler.dispose();
+      orchestratorDisposed = true;
+      for (const timer of warmTimers.values()) clearTimeout(timer);
+      warmTimers.clear();
+      for (const timer of directTrustTimers) clearTimeout(timer);
+      directTrustTimers.clear();
+      try { subtreeRunner?.dispose(); } catch {}
+      try { guiSessionScheduler?.dispose(); } catch {}
+      commitMonitor.dispose();
       for (const controller of activeGuiWatchers.values()) controller.abort();
       activeGuiWatchers.clear();
       for (const entry of treeHtmlWatchers.values()) {
@@ -4118,11 +7161,15 @@ export function createOrchestrator({ dataDir, onEvent, dryRunLaunch = false } = 
         try { entry.controller.abort("server_disposed"); } catch {}
       }
       activeTaskDeliveries.clear();
+      mergeManager.dispose();
       prereviewProbe.dispose();
       workspaceTelemetry.dispose();
+      workspaceToolRegistry.dispose();
       secretary.dispose?.();
       cliRunner.detachAll(); // 仅断开监听，绝不杀死运行中的托管子进程
       interactionBroker.dispose();
+      storage.close();
+      return Promise.allSettled([...memberTurns.values(), checkouts.dispose()]);
     },
   };
 }

@@ -1,83 +1,34 @@
-/**
- * web/console/domino-glow.js — P6.4 依赖解锁「多米诺光晕」动效控制器与本地增量检测（零依赖）
- *
- * 职责：
- * - 纯函数 computeLocalDominoUnlocks：本地快照 diff 兜底检测新解锁的下游节点；
- * - 纯函数 buildDominoAnimationPlan：计算多米诺错峰时序计划，严格支持 prefers-reduced-motion 降级；
- * - createDominoGlowController：响应 `task.domino_unlocked` SSE 或本地快照变化，
- *   为左侧任务树 `.task-row` 错峰施加 `.is-domino-unlocked` 光晕脉冲并在数秒后自动淡出，
- *   同时通知右下角智能助手指令窗展示下游一键派发建议条。
- */
-
 export const DOMINO_ELIGIBLE_STATUSES = new Set(["draft", "ready", "blocked"]);
 export const DOMINO_STAGGER_MS = 140;
 export const DOMINO_DURATION_MS = 3400;
 
-/**
- * 纯函数：对比前后两次任务列表快照，检测因上游变为 done 而刚刚解除全部依赖阻塞的下游任务。
- */
 export function computeLocalDominoUnlocks(prevTasks = [], nextTasks = []) {
-  if (!Array.isArray(prevTasks) || !prevTasks.length || !Array.isArray(nextTasks) || !nextTasks.length) {
-    return [];
-  }
+  if (!Array.isArray(prevTasks) || !prevTasks.length || !Array.isArray(nextTasks) || !nextTasks.length) return [];
   const prevById = new Map(prevTasks.filter((t) => t?.id).map((t) => [t.id, t]));
   const nextById = new Map(nextTasks.filter((t) => t?.id).map((t) => [t.id, t]));
-
-  const newlyCompleted = [];
-  for (const t of nextTasks) {
-    if (!t?.id || t.status !== "done") continue;
-    const prev = prevById.get(t.id);
-    if (prev && prev.status !== "done") newlyCompleted.push(t);
-  }
+  const newlyCompleted = nextTasks.filter((t) => t?.id && t.status === "done" && prevById.get(t.id) && prevById.get(t.id).status !== "done");
   if (!newlyCompleted.length) return [];
-
   const events = [];
   for (const completed of newlyCompleted) {
     const unlockedTasks = [];
     for (const cand of nextTasks) {
-      if (!cand?.id || cand.id === completed.id) continue;
-      if (!DOMINO_ELIGIBLE_STATUSES.has(cand.status)) continue;
+      if (!cand?.id || cand.id === completed.id || !DOMINO_ELIGIBLE_STATUSES.has(cand.status)) continue;
       const deps = Array.isArray(cand.dependsOn) ? cand.dependsOn.filter(Boolean) : [];
       if (!deps.length || !deps.includes(completed.id)) continue;
       if (deps.every((d) => nextById.get(d)?.status === "done")) {
-        unlockedTasks.push({
-          id: cand.id,
-          title: cand.title,
-          status: cand.status,
-          parentId: cand.parentId || null,
-          assignee: cand.assignee || null,
-          dependsOn: [...deps],
-        });
+        unlockedTasks.push({ id: cand.id, title: cand.title, status: cand.status, parentId: cand.parentId || null, assignee: cand.assignee || null, dependsOn: [...deps] });
       }
     }
-    if (unlockedTasks.length) {
-      events.push({
-        completedTaskId: completed.id,
-        completedTitle: completed.title,
-        unlockedTasks,
-      });
-    }
+    if (unlockedTasks.length) events.push({ completedTaskId: completed.id, completedTitle: completed.title, unlockedTasks });
   }
   return events;
 }
 
-/**
- * 纯函数：构造多米诺光晕错峰动画计划（reducedMotion=true 时自动降级为 0ms 静态高亮）。
- */
-export function buildDominoAnimationPlan(
-  unlockedTasks = [],
-  { staggerMs = DOMINO_STAGGER_MS, durationMs = DOMINO_DURATION_MS, reducedMotion = false } = {}
-) {
+export function buildDominoAnimationPlan(unlockedTasks = [], { staggerMs = DOMINO_STAGGER_MS, durationMs = DOMINO_DURATION_MS, reducedMotion = false } = {}) {
   const list = Array.isArray(unlockedTasks) ? unlockedTasks.filter((t) => t && t.id) : [];
   const step = reducedMotion ? 0 : Math.max(0, Number(staggerMs) || 0);
   const dur = Math.max(400, Number(durationMs) || DOMINO_DURATION_MS);
-  return list.map((task, index) => ({
-    taskId: task.id,
-    title: task.title || task.id,
-    delayMs: index * step,
-    durationMs: dur,
-    animated: !reducedMotion,
-  }));
+  return list.map((task, index) => ({ taskId: task.id, title: task.title || task.id, delayMs: index * step, durationMs: dur, animated: !reducedMotion }));
 }
 
 export function createDominoGlowController({

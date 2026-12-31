@@ -1,8 +1,10 @@
 # ProjectShow 本地模型部署
 
+v270101 Full 提供以下基础模型的安装和验证工具。专用内嵌模型训练仍未成功。公开发行包不含权重，Lite 不含这些工具。
+
 ## 部署与操作
 
-在 ProjectShow 根目录运行。需要 Apple Silicon、命令行开发工具和 Node 20 或更高版本。
+在 ProjectShow 根目录运行。需要 Apple Silicon、命令行开发工具和 Node.js 24（推荐）。
 
 ```sh
 bash scripts/install-local-slm.sh

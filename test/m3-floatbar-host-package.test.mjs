@@ -633,7 +633,7 @@ test("本机 HTML 文件浏览导入 + 审批权限双模式（需要审批 / �
     assert.equal(autoWait.data.autoApproved, true);
     assert.equal(autoWait.data.decision.decidedBy, "direct_trust");
 
-    // 7b. AI 完成最后一个子节点 task_1b -> 无需人工审批，直接标为 done，并级联将父节点 phase_1 自动标为 done！
+    // 7b. 即使直接信任，成果与父节点也各自需要人工终审。
     const run2 = await apiFetch(baseUrl, info.token, "POST", "/api/command/send", {
       projectId,
       selectedTaskId: "task_1b",
@@ -641,13 +641,16 @@ test("本机 HTML 文件浏览导入 + 审批权限双模式（需要审批 / �
       mode: "develop",
     });
     assert.equal(run2.status, 200);
-    assert.equal(run2.data.taskDelivery.policy, "direct_trust");
-    assert.equal(run2.data.taskDelivery.completed, true);
-    assert.ok(run2.data.taskDelivery.autoCompletedParents.includes("phase_1"));
+    assert.equal(run2.data.taskDelivery.policy, "require_approval");
+    assert.equal(run2.data.taskDelivery.completed, false);
+    const second = await apiFetch(baseUrl, info.token, "POST",
+      `/api/interactions/${run2.data.taskDelivery.requestId}/resolve`, { action: "approve" });
+    assert.equal(second.data.taskCompletion.task.status, "done");
+    assert.deepEqual(second.data.taskCompletion.autoCompletedParents, []);
 
     const tasksFinal = await apiFetch(baseUrl, info.token, "GET", `/api/projects/${projectId}/tasks`);
     assert.equal(tasksFinal.data.tasks.find((t) => t.id === "task_1b").status, "done");
-    assert.equal(tasksFinal.data.tasks.find((t) => t.id === "phase_1").status, "done");
+    assert.notEqual(tasksFinal.data.tasks.find((t) => t.id === "phase_1").status, "done");
     assert.equal(tasksFinal.data.progress.doneLeaves, 2);
     assert.equal(tasksFinal.data.progress.validLeaves, 2);
 

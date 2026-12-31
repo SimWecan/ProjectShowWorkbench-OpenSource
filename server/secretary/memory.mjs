@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { scrubSecrets } from "../core/protocol.mjs";
 import { estimateTokensApprox } from "../orchestrator/adapters/api-client.mjs";
+import { createBehaviorModel } from "./behavior-model.mjs";
 
 export const MEMORY_CATEGORIES = [
   "preference",
@@ -248,6 +249,7 @@ export function createSecretaryMemory({
   const globalFile = path.join(rootDir, "global.json");
   const auditFile = path.join(rootDir, "audit.json");
   fs.mkdirSync(projectsDir, { recursive: true });
+  const behaviorModel = createBehaviorModel({ dataDir: rootDir });
 
   function defaultGlobalDoc() {
     return {
@@ -589,6 +591,7 @@ export function createSecretaryMemory({
     if (scope === "global" || scope === "all") {
       globalDoc = defaultGlobalDoc();
       saveGlobalDoc();
+      behaviorModel.reset();
     }
     if ((scope === "project" || scope === "all") && safeProjectFileKey(projectId)) {
       const key = safeProjectFileKey(projectId);
@@ -680,6 +683,10 @@ export function createSecretaryMemory({
     fileRefs = [],
     usedMemoryIds = [],
     delegationEscalated = false,
+    thinkingLevel = "",
+    technicalDepth,
+    W_user,
+    utilityWeights,
   } = {}) {
     const pDoc = safeProjectFileKey(projectId) ? loadProjectDoc(projectId, projectName) : null;
     const autoMutations = [];
@@ -824,6 +831,15 @@ export function createSecretaryMemory({
 
     saveGlobalDoc();
     if (pDoc) saveProjectDoc(projectId);
+    const behaviorProfile = behaviorModel.observe({
+      outcome,
+      suggestedMember,
+      finalMember,
+      thinkingLevel,
+      technicalDepth,
+      W_user,
+      utilityWeights,
+    });
     if (invalidatedIds.length) emitUpdated({ projectId, invalidatedIds });
 
     return {
@@ -833,6 +849,7 @@ export function createSecretaryMemory({
       autoMutations,
       createdProposals,
       invalidatedIds,
+      behaviorProfile,
     };
   }
 
@@ -990,6 +1007,7 @@ export function createSecretaryMemory({
       totalTokens: globalTokens + projectTokens,
       usedEntryIds,
       preferences: { ...globalDoc.preferences },
+      behaviorProfile: behaviorModel.getProfile(),
     };
   }
 
@@ -1012,6 +1030,7 @@ export function createSecretaryMemory({
     const activeProjectCount = pDoc ? pDoc.entries.filter((e) => !e.archived).length : 0;
 
     return {
+      behaviorProfile: behaviorModel.getProfile(),
       global: {
         preferences: { ...globalDoc.preferences },
         entries: globalDoc.entries.map(decorate),
@@ -1056,5 +1075,10 @@ export function createSecretaryMemory({
     ingestFeedbackSignal,
     applyDecayAndPrune,
     retrieveForContext,
+    getBehaviorProfile: behaviorModel.getProfile,
+    setTechnicalDepth: behaviorModel.setTechnicalDepth,
+    observeBehavior: behaviorModel.observe,
+    updateBehaviorProfile: behaviorModel.update,
+    resetBehaviorProfile: behaviorModel.reset,
   };
 }

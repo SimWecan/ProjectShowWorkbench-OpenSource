@@ -18,6 +18,9 @@ mkdir -p "$BIN_DIR" "$RES_DIR" /tmp/projectshow-swift-cache
 if [ -f "$ICON_SRC" ]; then
   cp "$ICON_SRC" "$RES_DIR/AppIcon.icns"
 fi
+if [ -f "$REPO_ROOT/AI_SETUP.md" ]; then
+  cp "$REPO_ROOT/AI_SETUP.md" "$RES_DIR/AI_SETUP.md"
+fi
 
 echo "[build-mac] Compiling ProjectShowHost.swift + AxGuiBridge.swift + InspirationCapture.swift..."
 swiftc \
@@ -65,7 +68,15 @@ touch "$APP_DIR"
 echo "[build-mac] Running capture bridge self-test..."
 "$BIN_PATH" --capture-selftest
 
+echo "[build-mac] Running AX GUI bridge self-test..."
+"$BIN_PATH" --ax-selftest
+
 echo "[build-mac] Running binary --smoke-check..."
 "$BIN_PATH" --smoke-check --url http://127.0.0.1:7899
+
+if [ "${PROJECTSHOW_SKIP_MCP_REGISTER:-0}" != "1" ] && [ -f "$REPO_ROOT/scripts/register-mcp-clients.mjs" ]; then
+  echo "[build-mac] Registering ProjectShow MCP to installed local AI clients (idempotent)..."
+  node "$REPO_ROOT/scripts/register-mcp-clients.mjs" --quiet || true
+fi
 
 echo "[build-mac] Built ad-hoc signed macOS bundle at: $APP_DIR"

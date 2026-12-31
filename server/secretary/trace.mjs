@@ -87,9 +87,9 @@ export function sanitizeTraceValue(value) {
     const result = {};
     for (const [childKey, childValue] of Object.entries(current)) {
       if (childValue === undefined) continue;
-      result[childKey] = isSensitiveKey(childKey)
-        ? "[REDACTED]"
-        : visit(childValue, childKey);
+      const cleanKey = scrubTraceText(childKey);
+      const item = isSensitiveKey(childKey) ? "[REDACTED]" : visit(childValue, childKey);
+      Object.defineProperty(result, cleanKey, { value: item, enumerable: true, configurable: true, writable: true });
     }
     seen.delete(current);
     return result;
@@ -145,7 +145,12 @@ function parseStructuredOutput(raw) {
 }
 
 function boundedCleanText(value, maxLength) {
-  return scrubTraceText(String(value || "")).slice(0, maxLength);
+  if (value && typeof value === "object") return JSON.stringify(sanitizeTraceValue(value)).slice(0, maxLength);
+  const raw = String(value || "");
+  if (/^\s*[{[]/.test(raw)) {
+    try { return JSON.stringify(sanitizeTraceValue(JSON.parse(raw))).slice(0, maxLength); } catch {}
+  }
+  return scrubTraceText(raw).slice(0, maxLength);
 }
 
 function optionalScore(value) {
@@ -184,7 +189,11 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
 
   function emitRecorded(trace) {
     if (typeof onEvent === "function" && trace.type !== "secretary.trace.error") {
-      onEvent("secretary.trace.recorded", { trace });
+      // Prompt and result bodies stay in the private file, never on the SSE bus.
+      const { id, type, turnId, projectId, phase, status } = trace;
+      try {
+        onEvent("secretary.trace.recorded", { trace: { id, type, turnId, projectId, phase, status } });
+      } catch { /* A disconnected observer cannot invalidate a confirmed action. */ }
     }
     return trace;
   }
@@ -209,7 +218,8 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
     taskId = "",
     runId = "",
   } = {}) {
-    const parsedOutput = structuredOutput || parseStructuredOutput(replyPreview);
+    const capture = collectionLevel !== "minimal";
+    const parsedOutput = capture ? (structuredOutput || parseStructuredOutput(replyPreview)) : null;
     return emitRecorded(appendTraceLine({
       id: `trc-${crypto.randomBytes(5).toString("hex")}`,
       ts: new Date().toISOString(),
@@ -225,13 +235,13 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
       taskId: String(taskId || ""),
       runId: String(runId || ""),
       status: String(status || "ok"),
-      instruction: boundedCleanText(instruction || promptPreview, 6000),
-      promptPreview: boundedCleanText(promptPreview || instruction, 6000),
-      replyPreview: boundedCleanText(replyPreview, 6000),
+      instruction: capture ? boundedCleanText(instruction || promptPreview, 6000) : "",
+      promptPreview: capture ? boundedCleanText(promptPreview || instruction, 6000) : "",
+      replyPreview: capture ? boundedCleanText(replyPreview || parsedOutput, 6000) : "",
       structuredOutput: parsedOutput,
       outcome: String(outcome || ""),
       qualityScore: optionalScore(qualityScore),
-      metadata: metadata && typeof metadata === "object" ? metadata : null,
+      metadata: capture && metadata && typeof metadata === "object" ? metadata : null,
     }));
   }
 
@@ -300,7 +310,11 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
       });
     }
 
-    const parsedOutput = structuredOutput || parseStructuredOutput(replyPreview);
+    // Cost and collection are independent. Bare local telemetry without an input
+    // stays private, including callers that only pass a raw completion.
+    const capture = collectionLevel !== "minimal" &&
+      (!isLocalZeroCost || !!(instruction || promptPreview || structuredOutput));
+    const parsedOutput = capture ? (structuredOutput || parseStructuredOutput(replyPreview)) : null;
     const trace = appendTraceLine({
       id: `trc-${crypto.randomBytes(5).toString("hex")}`,
       ts: new Date().toISOString(),
@@ -319,15 +333,15 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
       cwd,
       status: String(status || "ok"),
       taskId, runId,
-      intent: String(intent || (!isLocalZeroCost && parsedOutput?.intent) || "general"),
-      collectionLevel: isLocalZeroCost ? "minimal" : (["minimal", "standard", "rich"].includes(collectionLevel) ? collectionLevel : "standard"),
-      instruction: isLocalZeroCost ? "" : boundedCleanText(instruction || promptPreview, 6000),
-      promptPreview: isLocalZeroCost ? "" : boundedCleanText(promptPreview || instruction, 240),
-      replyPreview: isLocalZeroCost ? "" : boundedCleanText(replyPreview, 240),
-      structuredOutput: isLocalZeroCost ? null : parsedOutput,
+      intent: String(intent || parsedOutput?.intent || "general"),
+      collectionLevel: !capture ? "minimal" : (["minimal", "standard", "rich"].includes(collectionLevel) ? collectionLevel : "standard"),
+      instruction: !capture ? "" : boundedCleanText(instruction || promptPreview, 6000),
+      promptPreview: !capture ? "" : boundedCleanText(promptPreview || instruction, 240),
+      replyPreview: !capture ? "" : boundedCleanText(replyPreview || parsedOutput, 240),
+      structuredOutput: parsedOutput,
       outcome: String(outcome || ""),
       qualityScore: optionalScore(qualityScore),
-      metadata: !isLocalZeroCost && metadata && typeof metadata === "object" ? metadata : null,
+      metadata: capture && metadata && typeof metadata === "object" ? metadata : null,
       ...(isLocalZeroCost ? { latencyMs, peakRssBytes } : {
         tokens: ledgerRecord?.totalTokens || 0,
         costUsd: ledgerRecord?.costUsd || 0,
@@ -343,6 +357,9 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
    */
   function recordFeedback({
     turnId = "",
+    interactionId = "",
+    taskId = "",
+    runId = "",
     projectId = "",
     outcome = "accepted",
     note = "",
@@ -356,6 +373,9 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
       id: `fb-${crypto.randomBytes(5).toString("hex")}`,
       ts: new Date().toISOString(),
       type: "secretary.feedback",
+      interactionId: String(interactionId || ""),
+      taskId: String(taskId || ""),
+      runId: String(runId || ""),
       turnId: String(turnId || ""),
       projectId: String(projectId || "unassigned"),
       intent: String(intent || ""),
@@ -366,6 +386,11 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
       structuredOutput: structuredOutput || null,
       note: boundedCleanText(note, 400),
     }));
+  }
+
+  function feedbackFor(ref, outcome, note = "") {
+    if (!ref?.interactionId) return;
+    return recordFeedback({ ...ref, outcome, note });
   }
 
   function listTraces({ projectId = "", limit = 50 } = {}) {
@@ -388,6 +413,7 @@ export function createSecretaryTrace({ dataDir, tokenLedger, onEvent = null } = 
     recordInteraction,
     recordTurnUsage,
     recordFeedback,
+    feedbackFor,
     listTraces,
   };
 }

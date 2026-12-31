@@ -1,17 +1,19 @@
+import { node, byId } from "./dom.js";
 export function createTreeImport({
   state, api, setStatus, applyPanels, createTaskCheckIcon, TASK_STATUS_LABELS,
   renderTasksAndBoard, renderTreeHtmlBinding, refreshProjectData, registerPickedFolder, formatBytes,
 }) {
   let pendingHtmlPickMode = "import"; // "import" | "preview"
   let tpCurrentPreview = null;
-  const tpModal = document.getElementById("tree-preview-modal");
-  const tpFileEl = document.getElementById("tp-file");
-  const tpMetaEl = document.getElementById("tp-meta");
-  const tpSummaryEl = document.getElementById("tp-summary");
-  const tpModeEl = document.getElementById("tp-mode");
-  const tpBodyEl = document.getElementById("tp-body");
+  const tpModal = byId("tree-preview-modal");
+  const tpFileEl = byId("tp-file");
+  const tpMetaEl = byId("tp-meta");
+  const tpSummaryEl = byId("tp-summary");
+  const tpModeEl = byId("tp-mode");
+  const tpBodyEl = byId("tp-body");
 
   function closeTreePreviewModal() {
+    tpCurrentPreview = null;
     tpModal?.classList.remove("open");
   }
 
@@ -46,51 +48,38 @@ export function createTreeImport({
       list.forEach((t) => {
         const isDone = t.status === "done";
         const hasKids = (byParent.get(t.id) || []).length > 0;
-        const card = document.createElement("div");
-        card.className = `tp-node${isDone ? " is-done" : ""}`;
+        const card = node("div", `tp-node${isDone ? " is-done" : ""}`);
         card.style.marginLeft = `${Math.min(depth, 4) * 18}px`;
 
-        const head = document.createElement("div");
-        head.className = "tp-node-head";
-        const titleWrap = document.createElement("span");
-        titleWrap.className = "tp-node-title";
+        const head = node("div", "tp-node-head");
+        const titleWrap = node("span", "tp-node-title");
         const prefixText = depth > 0 ? "└" : (hasKids ? "▾" : "");
         if (prefixText) {
-          const pref = document.createElement("span");
-          pref.className = "task-prefix";
-          pref.textContent = prefixText;
+          const pref = node("span", "task-prefix", prefixText);
           titleWrap.appendChild(pref);
         }
         titleWrap.appendChild(createTaskCheckIcon(isDone));
-        const nameSpan = document.createElement("span");
-        nameSpan.textContent = t.title;
+        const nameSpan = node("span", null, t.title);
         titleWrap.appendChild(nameSpan);
 
-        const pill = document.createElement("span");
-        pill.className = `st-pill st-${t.status}`;
-        pill.textContent = TASK_STATUS_LABELS[t.status] || t.status;
+        const pill = node("span", `st-pill st-${t.status}`, TASK_STATUS_LABELS[t.status] || t.status);
         head.append(titleWrap, pill);
         card.appendChild(head);
 
         if (t.contract?.goal && t.contract.goal !== t.title) {
-          const goalP = document.createElement("p");
-          goalP.className = "tp-node-goal";
-          goalP.textContent = t.contract.goal;
+          const goalP = node("p", "tp-node-goal", t.contract.goal);
           card.appendChild(goalP);
         }
         const paths = t.contract?.allowedPaths || [];
         const deps = t.dependsOn || [];
         if (paths.length || deps.length) {
-          const tags = document.createElement("div");
-          tags.className = "tp-node-tags";
+          const tags = node("div", "tp-node-tags");
           paths.forEach((p) => {
-            const c = document.createElement("code");
-            c.textContent = p;
+            const c = node("code", null, p);
             tags.appendChild(c);
           });
           if (deps.length) {
-            const depEl = document.createElement("span");
-            depEl.textContent = `依赖：${deps.join(", ")}`;
+            const depEl = node("span", null, `依赖：${deps.join(", ")}`);
             tags.appendChild(depEl);
           }
           card.appendChild(tags);
@@ -184,16 +173,16 @@ export function createTreeImport({
     }
   }
 
-  document.getElementById("btn-tp-close")?.addEventListener("click", closeTreePreviewModal);
-  document.getElementById("btn-tp-cancel")?.addEventListener("click", closeTreePreviewModal);
+  byId("btn-tp-close")?.addEventListener("click", closeTreePreviewModal);
+  byId("btn-tp-cancel")?.addEventListener("click", closeTreePreviewModal);
   tpModal?.addEventListener("click", (e) => {
     if (e.target === tpModal) closeTreePreviewModal();
   });
-  document.getElementById("btn-tp-repick")?.addEventListener("click", () => {
+  byId("btn-tp-repick")?.addEventListener("click", () => {
     closeTreePreviewModal();
     openSystemHtmlPicker("preview");
   });
-  document.getElementById("btn-tp-confirm-import")?.addEventListener("click", async () => {
+  byId("btn-tp-confirm-import")?.addEventListener("click", async () => {
     if (!tpCurrentPreview?.htmlPath) return;
     const mode = tpModeEl?.value === "merge" ? "merge" : "replace";
     await importPickedHtmlFile(tpCurrentPreview.htmlPath, { mode });
@@ -205,9 +194,9 @@ export function createTreeImport({
   });
 
   // 浏览器端可视化本机文件/文件夹选择器（支持“选择工程文件夹”与“选择 HTML 文件导入”双模式）
-  const folderModal = document.getElementById("folder-modal");
-  const folderModalTitle = document.getElementById("folder-modal-title");
-  const btnConfirmFolder = document.getElementById("btn-confirm-folder");
+  const folderModal = byId("folder-modal");
+  const folderModalTitle = byId("folder-modal-title");
+  const btnConfirmFolder = byId("btn-confirm-folder");
   let fsPickerMode = "folder"; // "folder" | "html"
   let browsingPath = "";
   let browsingParent = null;
@@ -220,8 +209,8 @@ export function createTreeImport({
     browsingPath = res.current;
     browsingParent = res.parent;
     selectedHtmlPath = "";
-    document.getElementById("folder-current-path").textContent = res.current;
-    document.getElementById("btn-folder-up").disabled = !res.parent;
+    byId("folder-current-path").textContent = res.current;
+    byId("btn-folder-up").disabled = !res.parent;
 
     if (fsPickerMode === "html") {
       const isPreview = pendingHtmlPickMode === "preview";
@@ -231,25 +220,25 @@ export function createTreeImport({
       btnConfirmFolder.textContent = isPreview ? "预览任务树" : "直接导入此 HTML";
       btnConfirmFolder.disabled = true;
       const htmlCount = (res.files || []).length;
-      document.getElementById("folder-git-hint").textContent = htmlCount
+      byId("folder-git-hint").textContent = htmlCount
         ? `当前目录发现 ${htmlCount} 个 HTML 文件：单击选中或双击${isPreview ? "生成任务树预览" : "直接导入"}`
         : "点击子文件夹进入，找到要选择的 .html / .htm 文件";
     } else {
       folderModalTitle.textContent = "手动选择本机工程文件夹";
       btnConfirmFolder.textContent = "选择当前文件夹";
       btnConfirmFolder.disabled = false;
-      document.getElementById("folder-git-hint").textContent = res.isGit
+      byId("folder-git-hint").textContent = res.isGit
         ? "当前目录包含 .git（标准 Git 工程）"
         : "点击子文件夹进入，或直接选择当前目录";
     }
 
-    const listBox = document.getElementById("folder-list");
+    const listBox = byId("folder-list");
     listBox.textContent = "";
     const dirs = res.dirs || [];
     const files = fsPickerMode === "html" ? (res.files || []) : [];
 
     if (!dirs.length && !files.length) {
-      const empty = document.createElement("div");
+      const empty = node("div");
       empty.style.padding = "14px";
       empty.style.color = "var(--faint)";
       empty.textContent = fsPickerMode === "html"
@@ -260,21 +249,16 @@ export function createTreeImport({
     }
 
     files.forEach((f) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "folder-row";
-      const left = document.createElement("span");
-      left.textContent = `🌐 ${f.name}`;
-      const tag = document.createElement("span");
-      tag.className = "git-tag";
-      tag.textContent = formatBytes(f.size || 0);
+      const row = node("button", "folder-row");
+      const left = node("span", null, `🌐 ${f.name}`);
+      const tag = node("span", "git-tag", formatBytes(f.size || 0));
       row.append(left, tag);
       row.addEventListener("click", () => {
         selectedHtmlPath = f.path;
         listBox.querySelectorAll(".folder-row.selected").forEach((el) => el.classList.remove("selected"));
         row.classList.add("selected");
         btnConfirmFolder.disabled = false;
-        document.getElementById("folder-git-hint").textContent = `已选中：${f.name}`;
+        byId("folder-git-hint").textContent = `已选中：${f.name}`;
       });
       row.addEventListener("dblclick", async () => {
         folderModal.classList.remove("open");
@@ -284,16 +268,11 @@ export function createTreeImport({
     });
 
     dirs.forEach((d) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "folder-row";
-      const left = document.createElement("span");
-      left.textContent = `📁 ${d.name}`;
+      const row = node("button", "folder-row");
+      const left = node("span", null, `📁 ${d.name}`);
       row.appendChild(left);
       if (d.isGit) {
-        const tag = document.createElement("span");
-        tag.className = "git-tag";
-        tag.textContent = "Git";
+        const tag = node("span", "git-tag", "Git");
         row.appendChild(tag);
       }
       row.addEventListener("click", () => loadFolderDir(d.path));
@@ -307,11 +286,11 @@ export function createTreeImport({
     folderModal.classList.add("open");
   }
 
-  document.getElementById("btn-folder-up").addEventListener("click", () => {
+  byId("btn-folder-up").addEventListener("click", () => {
     if (browsingParent) loadFolderDir(browsingParent);
   });
-  document.getElementById("btn-close-folder").addEventListener("click", () => folderModal.classList.remove("open"));
-  document.getElementById("btn-cancel-folder").addEventListener("click", () => folderModal.classList.remove("open"));
+  byId("btn-close-folder").addEventListener("click", () => folderModal.classList.remove("open"));
+  byId("btn-cancel-folder").addEventListener("click", () => folderModal.classList.remove("open"));
   btnConfirmFolder.addEventListener("click", async () => {
     folderModal.classList.remove("open");
     if (fsPickerMode === "html") {
@@ -321,7 +300,7 @@ export function createTreeImport({
     }
   });
 
-  document.getElementById("btn-add-project").addEventListener("click", async () => {
+  byId("btn-add-project").addEventListener("click", async () => {
     // 1. macOS 原生宿主优先弹出 Finder 原生文件夹选择框 (NSOpenPanel)
     if (window.webkit?.messageHandlers?.psHost) {
       window.webkit.messageHandlers.psHost.postMessage({ action: "pick_folder" });
@@ -335,5 +314,5 @@ export function createTreeImport({
     }
   });
 
-  return { openSystemHtmlPicker, previewPickedHtmlFile, previewBoundOrPickedHtml };
+  return { openSystemHtmlPicker, previewPickedHtmlFile, previewBoundOrPickedHtml, closeTreePreviewModal };
 }

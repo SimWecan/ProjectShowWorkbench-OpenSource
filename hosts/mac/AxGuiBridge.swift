@@ -103,20 +103,47 @@ private func findFirstWebArea(in el: AXUIElement, depth: Int = 0, nodes: inout I
     return nil
 }
 
-private func pickPrimaryChatRoot(_ axApp: AXUIElement) -> (window: AXUIElement, root: AXUIElement)? {
+private func isDialogWindow(_ w: AXUIElement) -> Bool {
+    let wt = axString(w, kAXTitleAttribute)
+    let sub = axString(w, kAXSubroleAttribute)
+    return sub == "AXDialog" || wt == "打开" || wt == "Open" || wt == "保存" || wt == "Save"
+}
+
+private func findWebAreaBroad(in el: AXUIElement, depth: Int = 0, nodes: inout Int) -> AXUIElement? {
+    if depth > 24 || nodes > 1800 { return nil }
+    nodes += 1
+    if axString(el, kAXRoleAttribute) == "AXWebArea" { return el }
+    var children = axChildren(el)
+    if let nav = axAttr(el, "AXChildrenInNavigationOrder") as? [AXUIElement], nav.count > children.count {
+        children = nav
+    }
+    for k in children {
+        if let found = findWebAreaBroad(in: k, depth: depth + 1, nodes: &nodes) {
+            return found
+        }
+    }
+    return nil
+}
+
+/// 仅返回真正的 AXWebArea 根节点；绝不把裸 AXWindow 壳当作聊天根返回（避免提前终止重试）。
+private func pickWebAreaChatRoot(_ axApp: AXUIElement) -> (window: AXUIElement, root: AXUIElement)? {
     let wins = (axAttr(axApp, kAXWindowsAttribute) as? [AXUIElement]) ?? []
     for w in wins {
-        let wt = axString(w, kAXTitleAttribute)
-        let sub = axString(w, kAXSubroleAttribute)
-        if sub == "AXDialog" || wt == "打开" || wt == "Open" || wt == "保存" || wt == "Save" {
-            continue
-        }
+        if isDialogWindow(w) { continue }
         var nodes = 0
-        if let web = findFirstWebArea(in: w, depth: 0, nodes: &nodes) {
+        if let web = findWebAreaBroad(in: w, depth: 0, nodes: &nodes) {
             return (w, web)
         }
     }
-    if let first = wins.first {
+    return nil
+}
+
+private func pickPrimaryChatRoot(_ axApp: AXUIElement) -> (window: AXUIElement, root: AXUIElement)? {
+    if let ready = pickWebAreaChatRoot(axApp) {
+        return ready
+    }
+    let wins = (axAttr(axApp, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    if let first = wins.first(where: { !isDialogWindow($0) }) ?? wins.first {
         return (first, first)
     }
     return nil
@@ -230,6 +257,22 @@ private func findSendButton(in root: AXUIElement) -> ScoredElement? {
     return best
 }
 
+func isStopButtonLabel(title: String, desc: String) -> Bool {
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let d = desc.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if t.isEmpty && d.isEmpty { return false }
+    let exact: Set<String> = ["stop", "停止", "停止生成", "停止回答", "停止输出", "stop generation", "stop execution"]
+    if exact.contains(t) || exact.contains(d) { return true }
+    let combined = trimmedLowerJoin(t, d)
+    return combined.contains("stop generation") || combined.contains("stop execution") ||
+           combined.contains("停止生成") || combined.contains("停止回答") || combined.contains("停止输出") ||
+           combined.contains("cancel (⌃c)")
+}
+
+private func trimmedLowerJoin(_ a: String, _ b: String) -> String {
+    "\(a) \(b)".trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 private func isStreamingActive(in root: AXUIElement) -> Bool {
     var active = false
     var nodes = 0
@@ -239,10 +282,9 @@ private func isStreamingActive(in root: AXUIElement) -> Bool {
         nodes += 1
         let role = axString(el, kAXRoleAttribute)
         if role == "AXButton" {
-            let label = "\(axString(el, kAXTitleAttribute)) \(axString(el, kAXDescriptionAttribute))".lowercased()
-            if label.contains("stop generation") || label.contains("stop execution") || label.contains("停止生成") ||
-               label.contains("停止回答") || label.contains("停止输出") || label == "stop" || label == "停止" ||
-               label.contains("cancel (⌃c)") {
+            let classes = (axAttr(el, "AXDOMClassList") as? [String]) ?? []
+            let isSendStopClass = classes.contains("send-btn") && classes.contains("stop")
+            if isSendStopClass || isStopButtonLabel(title: axString(el, kAXTitleAttribute), desc: axString(el, kAXDescriptionAttribute)) {
                 let enabled = axBool(el, kAXEnabledAttribute) ?? true
                 if enabled {
                     active = true
@@ -517,6 +559,151 @@ private func readStdinJson() -> [String: Any] {
     return obj
 }
 
+
+// MARK: - 输入框占位符与发送确认纯判定（供自检与回归测试直接调用）
+
+private func normalizeAxProbeText(_ s: String) -> String {
+    String(s.components(separatedBy: .whitespacesAndNewlines).joined()).replacingOccurrences(of: "\u{200B}", with: "")
+}
+
+private func promptProbePrefix(_ prompt: String) -> String {
+    let norm = normalizeAxProbeText(prompt)
+    return String(norm.prefix(24))
+}
+
+/// 判断 AX 输入框快照是否为空（排除占位符冒充已输入文本的陷阱）。
+func composerSnapshotIsEmpty(value: String, placeholderAttr: String, desc: String, classes: String) -> Bool {
+    let clsTokens = Set(classes.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    if clsTokens.contains("is-empty") { return true }
+    let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if v.isEmpty { return true }
+    let ph = placeholderAttr.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !ph.isEmpty && v == ph { return true }
+    let d = desc.trimmingCharacters(in: .whitespacesAndNewlines)
+    if d.count >= 6 && v == d { return true }
+    return false
+}
+
+/// 判断输入框是否真正包含本次 prompt（而不是只有占位符或 `is-empty` 下的伪写入）。
+func composerContainsPrompt(value: String, placeholderAttr: String, desc: String, classes: String, prompt: String) -> Bool {
+    if composerSnapshotIsEmpty(value: value, placeholderAttr: placeholderAttr, desc: desc, classes: classes) {
+        return false
+    }
+    let probe = promptProbePrefix(prompt)
+    if probe.isEmpty { return false }
+    return normalizeAxProbeText(value).contains(probe)
+}
+
+/// 发送门禁：只有确认消息已离开输入框（已真实发出）后才允许返回 ax_sent / 进入回复轮询。
+func axSendGateResult(autoSend: Bool, promptSentConfirmed: Bool, waitForReply: Bool) -> (ok: Bool, delivery: String, error: String?)? {
+    if !autoSend {
+        return (true, "ax_pasted_only", nil)
+    }
+    if !promptSentConfirmed {
+        return (false, "ax_send_failed", "文本已写入输入框，但多次尝试后仍未确认发出（消息未进入对话流）。请检查目标客户端页面状态或手动发送")
+    }
+    if !waitForReply {
+        return (true, "ax_sent", nil)
+    }
+    return nil
+}
+
+private func countPromptOccurrences(inTexts texts: [String], prompt: String) -> Int {
+    let probe = promptProbePrefix(prompt)
+    guard !probe.isEmpty else { return 0 }
+    var total = 0
+    for t in texts {
+        var rest = normalizeAxProbeText(t)
+        while let r = rest.range(of: probe) {
+            total += 1
+            rest = String(rest[r.upperBound...])
+        }
+    }
+    return total
+}
+
+private func liveInputSnapshot(_ el: AXUIElement) -> (value: String, ph: String, desc: String, classes: String) {
+    let cls = (axAttr(el, "AXDOMClassList") as? [String])?.joined(separator: " ") ?? ""
+    return (axString(el, kAXValueAttribute), axString(el, "AXPlaceholderValue"), axString(el, kAXDescriptionAttribute), cls)
+}
+
+private func liveInputHasPrompt(_ el: AXUIElement, prompt: String) -> Bool {
+    let s = liveInputSnapshot(el)
+    return composerContainsPrompt(value: s.value, placeholderAttr: s.ph, desc: s.desc, classes: s.classes, prompt: prompt)
+}
+
+private func freshChatInputElement(in root: AXUIElement, fallback: AXUIElement) -> AXUIElement {
+    return findChatInput(in: root)?.element ?? fallback
+}
+
+/// 核验“刚才能确认在输入框里的 prompt 现在已经离开输入框，并出现在对话流或触发生成中”。
+private func promptConfirmedSent(root: AXUIElement, fallbackInput: AXUIElement, prompt: String, beforeCount: Int) -> Bool {
+    let curInput = freshChatInputElement(in: root, fallback: fallbackInput)
+    if liveInputHasPrompt(curInput, prompt: prompt) { return false }
+    let texts = extractWebTexts(in: root)
+    if countPromptOccurrences(inTexts: texts, prompt: prompt) > beforeCount { return true }
+    return isStreamingActive(in: root)
+}
+
+private func pollPromptConfirmedSent(root: AXUIElement, fallbackInput: AXUIElement, prompt: String, beforeCount: Int, timeoutSec: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(timeoutSec)
+    repeat {
+        if promptConfirmedSent(root: root, fallbackInput: fallbackInput, prompt: prompt, beforeCount: beforeCount) {
+            return true
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+    } while Date() < deadline
+    return false
+}
+
+private func clickCenterOfElement(_ el: AXUIElement) {
+    guard let center = axElementCenter(el) else { return }
+    clickPointSilently(center)
+}
+
+private func activateWindowAndFocusInput(app: NSRunningApplication, axApp: AXUIElement, window: AXUIElement?, input: AXUIElement) {
+    app.activate()
+    AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if let w = window {
+        AXUIElementPerformAction(w, "AXRaise" as CFString)
+        AXUIElementSetAttributeValue(w, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
+    waitForAppFrontmost(app, timeout: 1.5)
+    AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    clickCenterOfElement(input)
+    Thread.sleep(forTimeInterval: 0.12)
+}
+
+func runAxBridgeSelfTest() -> Bool {
+    var allOk = true
+    func check(_ cond: Bool, _ name: String) {
+        if !cond { allOk = false }
+        print("[ax-selftest] \(cond ? "PASS" : "FAIL") \(name)")
+    }
+    check(isStopButtonLabel(title: "", desc: "停止"), "空 title + 停止 识别为生成中")
+    check(isStopButtonLabel(title: "", desc: "stop"), "空 title + stop 识别为生成中")
+    check(!isStopButtonLabel(title: "", desc: "发送"), "发送 不误判为停止")
+    let ph = "输入 “/” 快速使用技能，“@” 添加上下文"
+    check(composerSnapshotIsEmpty(value: ph, placeholderAttr: "", desc: ph, classes: "composer-editor is-empty"), "is-empty 下 value 为占位符视为空")
+    check(composerSnapshotIsEmpty(value: ph, placeholderAttr: ph, desc: "", classes: "composer-editor"), "value 等于 placeholderAttr 视为空")
+    let samplePrompt = "【ProjectShow 派工】任务「示例」（t1）\n目标：测试"
+    check(composerSnapshotIsEmpty(value: samplePrompt, placeholderAttr: "", desc: ph, classes: "composer-editor") == false, "真实文本不视为空")
+    check(!composerContainsPrompt(value: ph + "\n" + samplePrompt, placeholderAttr: "", desc: ph, classes: "composer-editor is-empty", prompt: samplePrompt), "is-empty 假写入不算已注入")
+    check(composerContainsPrompt(value: samplePrompt, placeholderAttr: "", desc: ph, classes: "composer-editor", prompt: samplePrompt), "真实粘贴后含 prompt 算已注入")
+    let unconfirmed = axSendGateResult(autoSend: true, promptSentConfirmed: false, waitForReply: false)
+    check(unconfirmed?.ok == false && unconfirmed?.delivery == "ax_send_failed", "未确认发出不返回 ax_sent")
+    let sentNoWait = axSendGateResult(autoSend: true, promptSentConfirmed: true, waitForReply: false)
+    check(sentNoWait?.ok == true && sentNoWait?.delivery == "ax_sent", "确认发出后返回 ax_sent")
+    check(axSendGateResult(autoSend: true, promptSentConfirmed: true, waitForReply: true) == nil, "确认发出后需要回复时进入轮询")
+    check(axSendGateResult(autoSend: false, promptSentConfirmed: false, waitForReply: false)?.delivery == "ax_pasted_only", "仅显式 autoSend=false 返回 ax_pasted_only")
+    return allOk
+}
+
+func runAxBridgeSelfTestMode() -> Never {
+    let ok = runAxBridgeSelfTest()
+    exit(ok ? 0 : 1)
+}
+
 func runAxCheckMode() -> Never {
     let trusted = AXIsProcessTrusted()
     writeJsonOut([
@@ -572,6 +759,12 @@ func runAxReadMode() -> Never {
 }
 
 func runAxChatMode() -> Never {
+    let result = runAxChatTransaction()
+    writeJsonOut(result)
+    exit(0)
+}
+
+private func runAxChatTransaction() -> [String: Any] {
     let started = Date()
     let req = readStdinJson()
     let bundleId = (req["bundleId"] as? String) ?? ""
@@ -581,167 +774,256 @@ func runAxChatMode() -> Never {
     let waitForReply = (req["waitForReply"] as? Bool) ?? true
     let replyTimeoutMs = (req["replyTimeoutMs"] as? Int) ?? 45_000
 
+    func msNow() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
+
     guard !prompt.isEmpty else {
-        writeJsonOut(["ok": false, "error": "推送内容不能为空"])
-        exit(0)
+        return ["ok": false, "error": "推送内容不能为空", "latencyMs": msNow()]
     }
 
     guard AXIsProcessTrusted() else {
-        writeJsonOut([
+        return [
             "ok": false,
             "needsAccessibility": true,
             "error": "ProjectShow 尚未生效 macOS 辅助功能权限（若已勾选但刚刚重编译，请在「系统设置 → 隐私与安全性 → 辅助功能」中将 ProjectShow 开关关闭再重新打开）",
-        ])
-        exit(0)
+        ]
     }
 
     let (maybeApp, coldStarted) = ensureAppRunningInBackground(bundleId: bundleId, appPath: appPath)
     guard let app = maybeApp else {
-        writeJsonOut(["ok": false, "error": "无法在后台连接或拉起目标桌面客户端"])
-        exit(0)
+        return ["ok": false, "error": "无法在后台连接或拉起目标桌面客户端"]
     }
 
     let axApp = AXUIElementCreateApplication(app.processIdentifier)
     enableAppAccessibility(axApp)
-    Thread.sleep(forTimeInterval: coldStarted ? 1.5 : 0.28)
+    Thread.sleep(forTimeInterval: coldStarted ? 1.0 : 0.4)
 
+    // 只有同时找到真正的 WebArea 根与聊天输入框才停止重试（绝不因窗口壳存在而提前放弃）
+    var chatWindow: AXUIElement?
     var chatRoot: AXUIElement?
-    for _ in 0..<(coldStarted ? 20 : 6) {
-        if let (_, root) = pickPrimaryChatRoot(axApp) {
-            chatRoot = root
+    var initialInput: AXUIElement?
+    let maxTries = coldStarted ? 50 : 25
+    for _ in 0..<maxTries {
+        enableAppAccessibility(axApp)
+        if let (w, r) = pickWebAreaChatRoot(axApp), let hit = findChatInput(in: r) {
+            chatWindow = w
+            chatRoot = r
+            initialInput = hit.element
             break
         }
         Thread.sleep(forTimeInterval: 0.2)
     }
 
-    guard let root = chatRoot else {
-        writeJsonOut(["ok": false, "error": "已连接目标客户端进程，但未找到可见对话窗口（请确认该桌面端未最小化关闭主窗口）"])
-        exit(0)
+    guard let root = chatRoot, let firstInput = initialInput else {
+        return [
+            "ok": false,
+            "delivery": "ax_failed",
+            "error": "已连接目标客户端进程，但等待后仍未找到对话输入框（请确认目标客户端停留在对话页且窗口未最小化）",
+            "latencyMs": msNow(),
+        ]
     }
 
-    guard let inputHit = findChatInput(in: root) else {
-        writeJsonOut(["ok": false, "error": "已在后台连接目标窗口，但未识别到对话输入框（请确认目标客户端停留在对话页）"])
-        exit(0)
-    }
-
-    // 1. 记录发送前的对话快照与当前前台应用（以便瞬时投递后秒切回 ProjectShow）
-    let beforeTexts = extractWebTexts(in: root, skipInputDesc: inputHit.desc)
+    let beforeTexts = extractWebTexts(in: root)
+    let beforePromptCount = countPromptOccurrences(inTexts: beforeTexts, prompt: prompt)
     let prevFrontApp = NSWorkspace.shared.frontmostApplication
     let pb = NSPasteboard.general
     let prevClipboard = pb.string(forType: .string)
 
-    // 2. 先尝试纯后台 AX 写入；若 Electron/Chromium 受控输入拦截后台写入，则执行 ~300ms 瞬时焦点注入并立刻切回原应用
-    var injected = false
-    var usedMicroFocus = false
+    var clipboardSavedByUs = false
+    var frontAppSwitchedByUs = false
+    var restoredFinal = false
 
-    _ = AXUIElementSetAttributeValue(inputHit.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    _ = AXUIElementSetAttributeValue(inputHit.element, kAXValueAttribute as CFString, prompt as CFString)
-    Thread.sleep(forTimeInterval: 0.14)
-    if !collectInnerText(inputHit.element).isEmpty || findSendButton(in: root) != nil {
-        injected = true
+    func restoreClipboardNow() {
+        if clipboardSavedByUs {
+            pb.clearContents()
+            if let orig = prevClipboard { pb.setString(orig, forType: .string) }
+            clipboardSavedByUs = false
+        }
     }
-
-    var sendMethod = "none"
-    if !injected {
-        usedMicroFocus = true
-        pb.clearContents()
-        pb.setString(prompt, forType: .string)
-
-        // 瞬时激活目标窗口完成真实 ⌘V 粘贴（随后立刻切回 ProjectShow）
-        app.activate()
-        _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        waitForAppFrontmost(app, timeout: 1.2)
-        Thread.sleep(forTimeInterval: 0.12)
-
-        _ = AXUIElementSetAttributeValue(inputHit.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        _ = AXUIElementPerformAction(inputHit.element, kAXPressAction as CFString)
-        if let center = axElementCenter(inputHit.element) {
-            clickPointSilently(center)
-        }
-        Thread.sleep(forTimeInterval: 0.08)
-
-        // 优先走应用原生菜单 Edit → Paste（完全不触碰系统硬件修饰键），未生效再安全投递成对 ⌘V
-        var pastedOk = triggerMenuBarPaste(for: axApp)
-        if pastedOk {
-            Thread.sleep(forTimeInterval: 0.16)
-            pastedOk = !collectInnerText(inputHit.element).isEmpty || findSendButton(in: root) != nil
-        }
-        if !pastedOk {
-            sendHidKey(virtualKey: 9, flags: .maskCommand)
-            Thread.sleep(forTimeInterval: 0.22)
-        }
+    func restoreFrontAppNow() {
         releaseCommandModifierSafely()
-
-        let innerNow = collectInnerText(inputHit.element)
-        let sendReady = findSendButton(in: root) != nil
-        injected = !innerNow.isEmpty || sendReady
-
-        if injected && autoSend {
-            if let sendBtn = findSendButton(in: root),
-               AXUIElementPerformAction(sendBtn.element, kAXPressAction as CFString) == .success {
-                sendMethod = "micro_focus_ax_press:\(sendBtn.desc)"
-            } else {
-                sendHidKey(virtualKey: 36)
-                sendMethod = "micro_focus_return"
-            }
-            Thread.sleep(forTimeInterval: 0.12)
-        }
-
-        // 立刻切回 ProjectShow 并恢复用户原剪贴板！
-        if let prev = prevFrontApp, prev.processIdentifier != app.processIdentifier {
+        if frontAppSwitchedByUs, let prev = prevFrontApp, prev.processIdentifier != app.processIdentifier, !prev.isTerminated {
             prev.activate()
             let prevAx = AXUIElementCreateApplication(prev.processIdentifier)
             _ = AXUIElementSetAttributeValue(prevAx, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         }
+        frontAppSwitchedByUs = false
+    }
+    func restoreAllNow() {
+        if restoredFinal { return }
+        restoredFinal = true
+        restoreClipboardNow()
+        restoreFrontAppNow()
+    }
+    // 普通 return 的安全网（所有返回均走正常 return，由 runAxChatMode 统一 exit）
+    defer { restoreAllNow() }
+
+    var sendMethod = "none"
+    var usedMicroFocus = false
+
+    // 1. 先尝试后台 AX 写入，但必须通过「排除占位符与 is-empty」的严格校验
+    AXUIElementSetAttributeValue(firstInput, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(firstInput, kAXValueAttribute as CFString, prompt as CFString)
+    Thread.sleep(forTimeInterval: 0.2)
+    var injected = liveInputHasPrompt(freshChatInputElement(in: root, fallback: firstInput), prompt: prompt)
+    var promptSentConfirmed = false
+
+    // 后台写入若真生效，直接尝试后台点击发送按钮并做发出核验
+    if injected && autoSend {
+        if let sendBtn = findSendButton(in: root) {
+            if AXUIElementPerformAction(sendBtn.element, kAXPressAction as CFString) == .success {
+                sendMethod = "bg_ax_press:\(sendBtn.desc)"
+            }
+        }
+        promptSentConfirmed = pollPromptConfirmedSent(
+            root: root, fallbackInput: firstInput, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+        )
+    }
+
+    // 2. 未成功注入或未确认发出：走 micro-focus 真实键盘粘贴 + 多手段核验发送
+    if !promptSentConfirmed {
+        usedMicroFocus = true
+        // 若之前未切换前台，记录切走标记（若后台已 activate 失败也不影响恢复）
+        if let prev = prevFrontApp, prev.processIdentifier != app.processIdentifier {
+            frontAppSwitchedByUs = true
+        }
+        let inputNow = freshChatInputElement(in: root, fallback: firstInput)
+        activateWindowAndFocusInput(app: app, axApp: axApp, window: chatWindow, input: inputNow)
+
+        // 重新解析聚焦后的输入框并执行 ⌘A 清空残留 + ⌘V 真实粘贴
+        let targetInput = freshChatInputElement(in: root, fallback: inputNow)
+        AXUIElementSetAttributeValue(targetInput, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if axElementCenter(targetInput) != nil {
+            clickCenterOfElement(targetInput)
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        sendHidKey(virtualKey: 0, flags: .maskCommand) // ⌘A 全选输入框内旧内容
+        Thread.sleep(forTimeInterval: 0.08)
+
         pb.clearContents()
-        if let orig = prevClipboard {
-            pb.setString(orig, forType: .string)
+        pb.setString(prompt, forType: .string)
+        clipboardSavedByUs = true
+        sendHidKey(virtualKey: 9, flags: .maskCommand) // ⌘V 原生粘贴，触发编辑器真实状态更新
+        Thread.sleep(forTimeInterval: 0.35)
+
+        var pastedInput = freshChatInputElement(in: root, fallback: targetInput)
+        if !liveInputHasPrompt(pastedInput, prompt: prompt) {
+            // 回退：应用菜单 Edit → Paste，仍用严格校验而非占位符非空
+            sendHidKey(virtualKey: 0, flags: .maskCommand)
+            Thread.sleep(forTimeInterval: 0.06)
+            pb.clearContents()
+            pb.setString(prompt, forType: .string)
+            clipboardSavedByUs = true
+            _ = triggerMenuBarPaste(for: axApp)
+            Thread.sleep(forTimeInterval: 0.3)
+            pastedInput = freshChatInputElement(in: root, fallback: pastedInput)
         }
-    } else if autoSend {
-        if let sendBtn = findSendButton(in: root),
-           AXUIElementPerformAction(sendBtn.element, kAXPressAction as CFString) == .success {
-            sendMethod = "bg_ax_press:\(sendBtn.desc)"
+
+        injected = liveInputHasPrompt(pastedInput, prompt: prompt)
+        restoreClipboardNow()
+
+        if !injected {
+            restoreFrontAppNow()
+            return [
+                "ok": false,
+                "delivery": "ax_failed",
+                "error": "未能将文本真实写入目标桌面端输入框（已排除占位符误报并尝试真实粘贴）。已恢复剪贴板与前台窗口",
+                "sendMethod": sendMethod,
+                "latencyMs": msNow(),
+            ]
+        }
+
+        if autoSend {
+            // 确保窗口仍在前台且输入框聚焦，依次尝试：点击发送按钮 → Return → ⌘Return → 重新粘贴后补发
+            activateWindowAndFocusInput(app: app, axApp: axApp, window: chatWindow, input: pastedInput)
+
+            if let sendBtn = findSendButton(in: root) {
+                if AXUIElementPerformAction(sendBtn.element, kAXPressAction as CFString) == .success {
+                    sendMethod = "micro_focus_ax_press:\(sendBtn.desc)"
+                    promptSentConfirmed = pollPromptConfirmedSent(
+                        root: root, fallbackInput: pastedInput, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+                    )
+                }
+            }
+
+            if !promptSentConfirmed {
+                sendHidKey(virtualKey: 36) // Return
+                sendMethod = sendMethod == "none" ? "micro_focus_return" : "\(sendMethod)+micro_focus_return"
+                promptSentConfirmed = pollPromptConfirmedSent(
+                    root: root, fallbackInput: pastedInput, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+                )
+            }
+
+            if !promptSentConfirmed {
+                sendHidKey(virtualKey: 36, flags: .maskCommand) // ⌘Return
+                sendMethod = "\(sendMethod)+micro_focus_cmd_return"
+                promptSentConfirmed = pollPromptConfirmedSent(
+                    root: root, fallbackInput: pastedInput, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+                )
+            }
+
+            if !promptSentConfirmed {
+                // 输入框可能被清空或残留异常文本：重新干净粘贴一次后再用快捷键补发（覆盖队列/立即补充快捷键场景）
+                let refocus = freshChatInputElement(in: root, fallback: pastedInput)
+                activateWindowAndFocusInput(app: app, axApp: axApp, window: chatWindow, input: refocus)
+                sendHidKey(virtualKey: 0, flags: .maskCommand)
+                Thread.sleep(forTimeInterval: 0.08)
+                pb.clearContents()
+                pb.setString(prompt, forType: .string)
+                clipboardSavedByUs = true
+                sendHidKey(virtualKey: 9, flags: .maskCommand)
+                Thread.sleep(forTimeInterval: 0.35)
+                restoreClipboardNow()
+                releaseCommandModifierSafely()
+
+                if liveInputHasPrompt(freshChatInputElement(in: root, fallback: refocus), prompt: prompt) {
+                    sendHidKey(virtualKey: 36, flags: [.maskCommand, .maskShift]) // ⌘⇧Return（部分客户端排队时“立即补充”）
+                    sendMethod = "\(sendMethod)+micro_focus_repaste_cmd_shift_return"
+                    promptSentConfirmed = pollPromptConfirmedSent(
+                        root: root, fallbackInput: refocus, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+                    )
+                    if !promptSentConfirmed {
+                        sendHidKey(virtualKey: 36)
+                        sendMethod = "\(sendMethod)+micro_focus_repaste_return"
+                        promptSentConfirmed = pollPromptConfirmedSent(
+                            root: root, fallbackInput: refocus, prompt: prompt, beforeCount: beforePromptCount, timeoutSec: 2.5
+                        )
+                    }
+                }
+            }
         }
     }
 
-    // 严格核验：若确认文本根本未写入目标输入框，绝不谎称“已发送”！
-    guard injected else {
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
-        writeJsonOut([
-            "ok": false,
-            "error": "未能将文本写入目标桌面端输入框（已核验输入框仍为空且发送按钮未激活，请确认目标窗口处于正常可输入对话页）",
-            "latencyMs": ms,
-        ])
-        exit(0)
+    releaseCommandModifierSafely()
+    restoreClipboardNow()
+    if !autoSend || promptSentConfirmed {
+        restoreFrontAppNow()
     }
 
-    if !autoSend {
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
-        writeJsonOut([
+    if let gate = axSendGateResult(autoSend: autoSend, promptSentConfirmed: promptSentConfirmed, waitForReply: waitForReply) {
+        if !gate.ok {
+            return [
+                "ok": false,
+                "delivery": gate.delivery,
+                "sendMethod": sendMethod,
+                "autoSend": autoSend,
+                "silent": !usedMicroFocus,
+                "microFocusRestored": usedMicroFocus && !frontAppSwitchedByUs,
+                "error": gate.error ?? "未确认消息发出",
+                "latencyMs": msNow(),
+            ]
+        }
+        return [
             "ok": true,
             "silent": !usedMicroFocus,
             "microFocusRestored": usedMicroFocus,
-            "delivery": "ax_pasted_only",
-            "inputDesc": inputHit.desc,
-            "latencyMs": ms,
-        ])
-        exit(0)
-    }
-
-    if !waitForReply {
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
-        writeJsonOut([
-            "ok": true,
-            "silent": !usedMicroFocus,
-            "microFocusRestored": usedMicroFocus,
-            "delivery": "ax_sent",
+            "delivery": gate.delivery,
             "sendMethod": sendMethod,
-            "latencyMs": ms,
-        ])
-        exit(0)
+            "autoSend": autoSend,
+            "latencyMs": msNow(),
+        ]
     }
 
-    // 4. 在后台持续观察目标窗口新增的 AI 回复（全程不切窗），过滤中间态噪声并待流式结束稳定 2.2s 后回传
+    // 3. 已确认真实发出：后台持续观察目标窗口新增回复（前台应用与剪贴板已恢复）
     let deadline = Date().addingTimeInterval(Double(max(5000, replyTimeoutMs)) / 1000.0)
     var lastCandidate = ""
     var lastChangedAt = Date()
@@ -750,7 +1032,7 @@ func runAxChatMode() -> Never {
 
     Thread.sleep(forTimeInterval: 0.9)
     while Date() < deadline {
-        let nowTexts = extractWebTexts(in: root, skipInputDesc: inputHit.desc)
+        let nowTexts = extractWebTexts(in: root)
         let candidate = computeNewReply(before: beforeTexts, now: nowTexts, sentPrompt: prompt)
         let streaming = isStreamingActive(in: root)
         lastStreaming = streaming
@@ -763,8 +1045,7 @@ func runAxChatMode() -> Never {
             } else {
                 let stableMs = Int(Date().timeIntervalSince(lastChangedAt) * 1000)
                 if !streaming && stableMs >= 2200 {
-                    let ms = Int(Date().timeIntervalSince(started) * 1000)
-                    writeJsonOut([
+                    return [
                         "ok": true,
                         "silent": true,
                         "microFocusRestored": usedMicroFocus,
@@ -773,19 +1054,16 @@ func runAxChatMode() -> Never {
                         "reply": lastCandidate,
                         "streamingActive": false,
                         "stableMs": stableMs,
-                        "latencyMs": ms,
-                    ])
-                    exit(0)
+                        "latencyMs": msNow(),
+                    ]
                 }
             }
         }
         Thread.sleep(forTimeInterval: 0.7)
     }
 
-    let ms = Int(Date().timeIntervalSince(started) * 1000)
-    let finalStableMs = Int(Date().timeIntervalSince(lastChangedAt) * 1000)
     if everSawReply && !lastCandidate.isEmpty && !isTransientOrIncompleteCandidate(lastCandidate) {
-        writeJsonOut([
+        return [
             "ok": true,
             "silent": true,
             "microFocusRestored": usedMicroFocus,
@@ -793,21 +1071,19 @@ func runAxChatMode() -> Never {
             "sendMethod": sendMethod,
             "reply": lastCandidate,
             "streamingActive": lastStreaming,
-            "stableMs": finalStableMs,
-            "latencyMs": ms,
-        ])
-    } else {
-        writeJsonOut([
-            "ok": true,
-            "silent": true,
-            "microFocusRestored": usedMicroFocus,
-            "delivery": "ax_sent_pending_reply",
-            "sendMethod": sendMethod,
-            "reply": "",
-            "streamingActive": lastStreaming,
-            "stableMs": 0,
-            "latencyMs": ms,
-        ])
+            "stableMs": Int(Date().timeIntervalSince(lastChangedAt) * 1000),
+            "latencyMs": msNow(),
+        ]
     }
-    exit(0)
+    return [
+        "ok": true,
+        "silent": true,
+        "microFocusRestored": usedMicroFocus,
+        "delivery": "ax_sent_pending_reply",
+        "sendMethod": sendMethod,
+        "reply": "",
+        "streamingActive": lastStreaming,
+        "stableMs": 0,
+        "latencyMs": msNow(),
+    ]
 }

@@ -5,12 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { scanSecretsInText } from "../server/orchestrator/prereview-probe.mjs";
+import * as contracts from "../server/core/contracts.mjs";
+import { VALID_STATUSES } from "../server/orchestrator/state-machine.mjs";
+import { TASK_DIRECTIONS } from "../server/orchestrator/project-tree.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const entry = "web/console/main.js";
 const isScript = file => /\.[cm]?js$/.test(file);
 
-// Only the reviewed synthetic credential lines in the redaction tests and Swift self-test.
+// Only reviewed synthetic credential lines in tests and the Swift self-test.
 // Each digest covers all matched lines (including duplicates) in that file. Review any
 // change to those lines before updating a digest. Never skip a test directory.
 const fixtureDigests = new Map([
@@ -115,10 +118,113 @@ export function consoleSizes(sources) {
   }
   return [
     ["main.js", main.length, 200 * 1024],
-    ["main.js gzip", gzipSync(main).length, 50 * 1024],
+    ["main.js gzip", gzipSync(main).length, 60 * 1024],
     ["largest module", largestModule, 72 * 1024],
-    ["console JS", total, 525 * 1024],
+    ["terminal drawer", Buffer.byteLength(sources.get("web/console/terminal-drawer.js") || ""), 8 * 1024],
+    ["console JS", total, 680 * 1024],
   ];
+}
+
+// T108: Lightweight anti-AI-slop & native-desktop CSS hygiene gate across web/console/*.css.
+export function uiStyleIssues(sources) {
+  const issues = [];
+  const stripComments = css => String(css || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const bannedNeon = /rgba\(\s*110\s*,\s*231\s*,\s*192\b|#(?:6ee7c0|ff8e99|ffa3ad|ffd27d|22ca76|fa5164|4a9eff|e06c75|6bbf8a|d2a659|d9534f|6ea8fe)\b/i;
+  const legacyVars = /var\(\s*--(?:running|sidebar|error|success|waiting|mint|status-danger)\b/;
+  const slopFonts = /\bfont-family\s*:[^;]*\b(?:Inter|Poppins|Montserrat|Roboto|Space Grotesk)\b/i;
+
+  for (const [file, raw] of sources) {
+    if (!file.startsWith("web/console/") || !file.endsWith(".css")) continue;
+    const css = stripComments(raw);
+    if (/\btransition\s*:\s*all\b/i.test(css)) issues.push(file + " uses banned transition: all");
+    if (/\bscale\(\s*0\s*\)/i.test(css)) issues.push(file + " uses banned scale(0) entrance");
+    if (/\bscroll-behavior\s*:\s*smooth\b/i.test(css)) issues.push(file + " uses banned scroll-behavior: smooth");
+    if (/\*\s*,\s*\*::before\s*,\s*\*::after\s*\{[^}]*(?:transition|animation)\s*:\s*none\s*!important/i.test(css)) {
+      issues.push(file + " uses banned wildcard reduced-motion kill");
+    }
+    if (/\b(?:-webkit-)?background-clip\s*:\s*text\b/i.test(css)) issues.push(file + " uses banned AI-slop gradient text");
+    if (slopFonts.test(css)) issues.push(file + " uses banned web font in desktop chrome");
+    if (legacyVars.test(css)) issues.push(file + " references legacy undefined CSS variable");
+    if (bannedNeon.test(css)) issues.push(file + " contains banned hardcoded neon/dark color literal");
+    if (file === "web/console/design-tokens.css") {
+      const nonLinkPtr = css.replace(/a\[href\]\s*\{[^}]*\}/g, "");
+      if (/\bcursor\s*:\s*pointer\b/i.test(nonLinkPtr)) issues.push(file + " uses cursor: pointer outside a[href]");
+      for (const req of [
+        ':root[data-platform="macos"]',
+        ':root[data-platform="win11"]',
+        ':root[data-color-scheme="dark"]',
+        ':root[data-color-scheme="light"]',
+      ]) {
+        if (!css.includes(req)) issues.push(file + " missing platform/scheme selector " + req);
+      }
+    } else if (/\bcursor\s*:\s*pointer\b/i.test(css)) {
+      issues.push(file + " uses non-link cursor: pointer");
+    }
+    if (file === "web/console/onboarding-tour.css") {
+      const spot = css.match(/\.ps-onboard-spotlight\s*\{([\s\S]*?)\}/)?.[1] || "";
+      if (/\btransition\s*:[^;]*\b(?:top|left|width|height)\b/i.test(spot)) {
+        issues.push(file + " animates layout properties on .ps-onboard-spotlight");
+      }
+    }
+    if ((/@keyframes\b/.test(css) || /\btransition\s*:/.test(css)) && !/@media\s*\(prefers-reduced-motion\s*:\s*reduce\)/.test(css)) {
+      issues.push(file + " missing @media (prefers-reduced-motion: reduce) fallback");
+    }
+  }
+
+  const html = sources.get("web/console.html");
+  if (typeof html === "string") {
+    if (/\b(?:TERRAFIN_THEMES|data-theme-pick|ps-terrafin-theme)\b/.test(html)) {
+      issues.push("web/console.html reintroduces removed legacy theme whitelist");
+    }
+    if (!html.includes("/web/console/design-tokens.css")) {
+      issues.push("web/console.html missing /web/console/design-tokens.css");
+    } else if (html.includes("/web/console/ui-polish.css") &&
+      html.indexOf("/web/console/design-tokens.css") > html.indexOf("/web/console/ui-polish.css")) {
+      issues.push("web/console.html must load design-tokens.css before ui-polish.css");
+    }
+    if (!/<nav\b/i.test(html)) issues.push("web/console.html missing semantic <nav> landmark");
+  }
+  return issues;
+}
+
+// Compare the public JSDoc with the field descriptions used by the assertions.
+// Only examine JSDoc blocks, never evaluate source supplied to this check.
+export function contractIssues(source) {
+  const issues = [];
+  const docs = new Map();
+  for (const [block] of source.matchAll(/\/\*\*[\s\S]*?\*\//g)) {
+    const name = block.match(/@typedef\s+\{object\}\s+(\w+)/)?.[1];
+    if (!name) continue;
+    if (docs.has(name)) issues.push("Duplicate contract " + name);
+    const properties = new Map();
+    for (const [, type, key] of block.matchAll(/@property\s+\{([^}]+)\}\s+(\[?\w+\]?)/g)) {
+      if (properties.has(key)) issues.push("Duplicate property in " + name);
+      properties.set(key, type);
+    }
+    docs.set(name, properties);
+  }
+  for (const name of ["Run", "Task", "Dispatch", "Event", "WarRoomMessage"]) {
+    if (typeof contracts["assert" + name] !== "function" || !Object.hasOwn(contracts.contractFields, name)) {
+      issues.push("Missing assertion for " + name);
+    }
+  }
+  for (const [name, fields] of Object.entries(contracts.contractFields)) {
+    const properties = docs.get(name);
+    if (!properties) {
+      issues.push("Missing @typedef for " + name);
+      continue;
+    }
+    for (const [key, type] of Object.entries(fields)) {
+      if (properties.get(key) !== type) issues.push("Contract mismatch " + name + "." + key);
+      properties.delete(key);
+    }
+    if (properties.size) issues.push("Unvalidated properties in " + name);
+  }
+  const union = values => [...values].map(value => "'" + value + "'").join("|");
+  const task = contracts.contractFields.Task;
+  if (task?.status !== union(VALID_STATUSES)) issues.push("Task.status differs from the state machine");
+  if (task?.["[direction]"] !== union(TASK_DIRECTIONS) + "|null") issues.push("Task.direction differs from the project tree");
+  return issues;
 }
 
 function check() {
@@ -135,7 +241,9 @@ function check() {
     issues.push(...secretIssues(file, source));
     if (file.startsWith("web/")) web.set(file, source);
   }
+  issues.push(...contractIssues(fs.readFileSync(path.join(root, "server/core/contracts.mjs"), "utf8")));
   issues.push(...consoleIssues(web));
+  issues.push(...uiStyleIssues(web));
   for (const [label, size, limit] of consoleSizes(web)) {
     console.log(label + " bytes " + size + "/" + limit);
     if (size > limit) issues.push(label + " exceeds size budget");

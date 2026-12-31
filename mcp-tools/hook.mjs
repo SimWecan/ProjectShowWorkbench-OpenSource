@@ -7,21 +7,24 @@
  *
  * 行为：
  * - 从 stdin 读取事件 JSON（或使用 CLI 参数），读取本机 PROJECTSHOW_TOKEN（或 data/.token）
+ * - 支持从 data/runtime.json 动态发现活跃端口并在热迁移连接失败时自动切源重试一次
  * - 发起真实阻塞请求 POST http://127.0.0.1:<port>/api/interactions/wait (channelMode='hook_blocking')
  * - 挂起等待用户在 ProjectShow 控制台点击「允许 / 拒绝」
  * - 批准 -> stdout 输出 decision JSON 并以 exit 0 退出
  * - 拒绝 / 超时 / 错误 -> stdout 输出阻断 JSON 并以 exit 2 退出（遵循标准 PreToolUse 拦截退出码）
  */
 
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scrubSecrets } from "../server/core/protocol.mjs";
+import {
+  resolveRuntimeEndpoint,
+  readRuntimeEndpointFile,
+  loadLocalToken,
+  isLocalPidAlive,
+} from "./mcp-server.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.dirname(__dirname);
-
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -32,14 +35,15 @@ function parseArgs(argv) {
   return out;
 }
 
-function loadToken(args) {
-  if (args.token) return args.token;
-  if (process.env.PROJECTSHOW_TOKEN) return process.env.PROJECTSHOW_TOKEN.trim();
-  const tokenFile = path.join(REPO_ROOT, "data", ".token");
-  if (fs.existsSync(tokenFile)) {
-    return fs.readFileSync(tokenFile, "utf8").trim();
-  }
-  return "";
+export function resolveHookEndpoint(args = {}, { env = process.env, checkPid = isLocalPidAlive } = {}) {
+  const dataDir = args["data-dir"] || args.dataDir || env.PROJECTSHOW_DATA_DIR || "";
+  const explicitUrl = String(args.url || "").trim();
+  return resolveRuntimeEndpoint({
+    explicitUrl: explicitUrl || undefined,
+    dataDir: dataDir || undefined,
+    env,
+    checkPid,
+  });
 }
 
 async function readStdin() {
@@ -47,6 +51,37 @@ async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+export async function postHookInteraction(
+  payload,
+  { args = {}, env = process.env, fetchImpl = fetch, checkPid = isLocalPidAlive } = {}
+) {
+  const dataDir = args["data-dir"] || args.dataDir || env.PROJECTSHOW_DATA_DIR || "";
+  const initial = resolveHookEndpoint(args, { env, checkPid });
+  const token = loadLocalToken({ explicitToken: args.token, dataDir: dataDir || undefined, env });
+
+  async function sendTo(url, authToken) {
+    return await fetchImpl(`${url}/api/interactions/wait`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(authToken ? { "x-ps-token": authToken } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  try {
+    return await sendTo(initial.baseUrl, token);
+  } catch (err) {
+    const refreshed = readRuntimeEndpointFile({ dataDir: dataDir || undefined, env, checkPid });
+    if (refreshed && refreshed.baseUrl !== initial.baseUrl) {
+      const refreshedToken = loadLocalToken({ explicitToken: args.token, dataDir: dataDir || undefined, env });
+      return await sendTo(refreshed.baseUrl, refreshedToken);
+    }
+    throw err;
+  }
 }
 
 async function main() {
@@ -61,8 +96,6 @@ async function main() {
     }
   }
 
-  const baseUrl = (args.url || process.env.PROJECTSHOW_URL || "http://127.0.0.1:7899").replace(/\/+$/, "");
-  const token = loadToken(args);
   const clientId = args.client || process.env.PROJECTSHOW_CLIENT_ID || stdinJson.clientId || "CLI-Hook";
   const taskId = args.task || process.env.PROJECTSHOW_TASK_ID || stdinJson.taskId || "";
   const runId = args.run || process.env.PROJECTSHOW_RUN_ID || stdinJson.runId || "";
@@ -92,14 +125,7 @@ async function main() {
   };
 
   try {
-    const resp = await fetch(`${baseUrl}/api/interactions/wait`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { "x-ps-token": token } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
+    const resp = await postHookInteraction(payload, { args });
     const text = scrubSecrets(await resp.text());
     let data;
     try {
@@ -120,4 +146,6 @@ async function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

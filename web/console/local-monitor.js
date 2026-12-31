@@ -9,7 +9,9 @@ const captions = {
 const mb = bytes => Number.isFinite(bytes) && bytes > 0 ? (bytes / 1e6).toFixed(1) : "—";
 
 function formatIdlePolicy(status) {
-  if (status?.keepalive?.rssGuardTriggered) return "RSS 超限降频 · 允许自动休眠";
+  if (status?.keepalive?.rssGuardTriggered || status?.guard?.rssGuardTriggered) return "RSS 超限降频 · 允许自动休眠";
+  if (status?.guard?.ttftDegraded) return "TTFT 降载保护 · 紧凑上下文";
+  if (status?.guard?.rssSoftWarning) return "RSS 预警降载 · 紧凑上下文";
   const sec = Number(status?.idleSeconds) || 0;
   if (status?.keepalive?.mode === "low_power_resident" && sec > 0) {
     const span = sec >= 60 && sec % 60 === 0 ? `${sec / 60} 分钟` : `${sec} 秒`;
@@ -25,13 +27,15 @@ export function modelReadout(status, metrics) {
   const phase = busy ? s.phase : rawPhase;
   const completed = s?.phase === "completed";
   const capacity = status?.context || 4096;
+  const ttftVal = s?.ttftMs ?? status?.guard?.lastTtftMs;
   return {
     phase, state: phases[phase] || "未知", caption: captions[s?.phase] || (phase === "standby" ? "低强度保活热待命" : "等待首次推理"),
     period: busy ? "实时" : completed ? "上轮" : "解码",
     rate: (busy || completed) && s.tokensPerSecond > 0 ? s.tokensPerSecond.toFixed(1) : "—",
-    latency: s?.latencyMs ?? "—", output: s?.outputTokens ?? "—",
+    latency: s?.latencyMs ?? "—", ttft: ttftVal ?? "—", output: s?.outputTokens ?? "—",
     rss: mb(metrics?.rssBytes), peak: mb(s?.peakRssBytes),
     context: (s?.inputTokens ?? "—") + " / " + capacity, capacity, input: s?.inputTokens ?? 0,
+    guardState: status?.guard?.state || (status?.keepalive?.rssGuardTriggered ? "rss_blocked" : "healthy"),
     idle: formatIdlePolicy(status),
   };
 }

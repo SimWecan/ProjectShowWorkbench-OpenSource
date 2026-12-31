@@ -1,7 +1,20 @@
+import { comparisonCard } from "./secretary-cards.js";
+import { node, byId, button } from "./dom.js";
 import { isInspirationTriggerText } from "./inspirations.js";
 
+export function formatWorkspaceReport(telemetry, projects, projectId) {
+  const sample = telemetry?.sample, summary = sample?.summary, stats = sample?.stats;
+  if (telemetry?.projectId !== projectId || summary?.projectId !== projectId || stats?.projectId !== projectId) return "";
+  const n = value => Number(value || 0).toLocaleString("zh-CN");
+  const at = new Date(stats.capturedAt);
+  const time = Number.isFinite(at.getTime()) ? at.toLocaleString("zh-CN", { hour12: false }) : "未知";
+  return `已核验当前工程「${summary.name}」，共登记 ${n(projects.length)} 个工程。\n` +
+    `分支：${summary.branch || (summary.isGitRepo ? "HEAD" : "非 Git / 未知")}；改动文件 ${n(summary.changedCount)} 个（+${n(summary.totalAdded)} / -${n(summary.totalDeleted)}）。\n` +
+    `有效代码 ${n(summary.codeLines)} 行，总行数 ${n(summary.totalLines)}；采样时间 ${time}。`;
+}
+
 const phaseLabels = {
-  monitoring: "执行中", awaiting_send: "已粘贴，等待发送", awaiting_reply: "等待完整回复",
+  monitoring: "执行中", awaiting_send: "已粘贴，等待发送", awaiting_reply: "等待完整回复", awaiting_commit: "等待 Git 提交",
   waiting_user: "等待确认", disconnected: "连接中断", review: "待验收",
   failed: "执行失败", error: "回传异常", returned: "已打回，待修改", verify_failed: "校验失败",
   merge_conflict: "合并冲突", stopped: "已停止", cancelled: "已取消", done: "验收完成",
@@ -14,7 +27,7 @@ export function supervisionRows({ tasks, currentProjectId, selectedTaskId, telem
     !["done", "cancelled", "ready"].includes(task.status)).map(task => {
     const { phase, memberName, approvedBy } = task.supervision;
     const tel = telemetry?.projectId === currentProjectId && telemetry.tasks?.[task.id];
-    const status = approvedBy === "direct_trust" ? "直接信任，已完成" : phaseLabels[phase] || task.status;
+    const status = approvedBy === "direct_trust" ? "直接信任，已完成" : (task.status === "running" && task.supervision.git?.message) || phaseLabels[phase] || task.status;
     const parts = [task.title, "@" + memberName, status];
     if (tel?.hasWorktree && ["running", "waiting_user", "pending_review"].includes(task.status)) {
       parts.push(tel.changedCount + " 个文件");
@@ -26,191 +39,95 @@ export function supervisionRows({ tasks, currentProjectId, selectedTaskId, telem
 
 // Local-only conversation. A pending proposal is bound to the current project and selection.
 export function createCommandDock({ getState, api, navigate, applied }) {
-  const byId = id => document.getElementById(id);
   const form = byId("mini-form"), input = byId("mini-input"), send = byId("mini-send");
   const log = byId("mini-log"), target = byId("mini-target"), shortcuts = byId("mini-actions");
-  const activity = document.createElement("div");
+  const activity = node("div");
   activity.id = "mini-activity";
   activity.setAttribute("aria-live", "polite");
   target.after(activity);
-  const dominoHost = document.createElement("div");
+  const dominoHost = node("div");
   dominoHost.id = "mini-domino";
   dominoHost.className = "domino-suggest-host";
   dominoHost.setAttribute("aria-live", "polite");
   dominoHost.hidden = true;
   activity.after(dominoHost);
-  let dominoState = null; // { projectId, completedTaskId, completedTitle, tasks: [], pickerTaskId: "", dispatchingTaskId: "", error: "" }
+  let domino;
   function renderDominoSuggestions() {
-    const s = getState();
-    if (!dominoState || dominoState.projectId !== s.currentProjectId) {
-      dominoState = null;
-      dominoHost.replaceChildren();
-      dominoHost.hidden = true;
-      return;
-    }
-    const eligible = new Set(["draft", "ready", "blocked"]);
-    const liveTasks = dominoState.tasks
-      .map((item) => s.tasks.find((t) => t.id === item.id) || item)
-      .filter((t) => t && eligible.has(t.status));
-    if (!liveTasks.length) {
-      dominoState = null;
-      dominoHost.replaceChildren();
-      dominoHost.hidden = true;
-      return;
-    }
-    dominoState.tasks = liveTasks;
-    dominoHost.hidden = false;
+    const d = domino, s = getState();
     dominoHost.replaceChildren();
+    dominoHost.hidden = true;
+    if (!d || d.projectId !== s.currentProjectId) { domino = null; return; }
+    d.tasks = d.tasks.map(item => s.tasks.find(t => t.id === item.id) || item)
+      .filter(t => ["draft", "ready", "blocked"].includes(t.status));
+    if (!d.tasks.length) { domino = null; return; }
 
-    const card = document.createElement("div");
-    card.className = "domino-suggest-card";
-    const head = document.createElement("div");
-    head.className = "domino-suggest-head";
-    const title = document.createElement("span");
-    title.className = "domino-suggest-title";
-    title.textContent = `✨ 下游已解锁（${liveTasks.length}）· 一键派发建议`;
-    title.title = dominoState.completedTitle
-      ? `上游「${dominoState.completedTitle}」完成后解锁`
-      : title.textContent;
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "btn btn-ghost btn-xs";
-    dismissBtn.textContent = "✕";
-    dismissBtn.title = "关闭解锁建议";
-    dismissBtn.addEventListener("click", () => {
-      dominoState = null;
-      renderDominoSuggestions();
-    });
-    head.append(title, dismissBtn);
-    card.append(head);
+    const card = node("div", "domino-suggest-card"), head = node("div", "domino-suggest-head");
+    const title = node("span", "domino-suggest-title", "✨ 下游已解锁（" + d.tasks.length + "）· 一键派发建议");
+    title.title = d.title ? "上游「" + d.title + "」完成后解锁" : title.textContent;
+    const close = button("✕", () => { domino = null; renderDominoSuggestions(); }, "btn btn-ghost btn-xs");
+    close.title = "关闭解锁建议";
+    head.append(title, close);
+    const list = node("div", "domino-suggest-list");
+    card.append(head, list);
+    const members = s.members.filter(m => m.kind !== "mcp" && m.enabled !== false && !m.hiddenCard);
 
-    const list = document.createElement("div");
-    list.className = "domino-suggest-list";
-    const runnableMembers = (s.members || []).filter((m) => m.kind !== "mcp" && m.enabled !== false);
-
-    async function dispatchUnlockedTask(task, memberId) {
-      if (!dominoState || dominoState.dispatchingTaskId) return;
-      dominoState.dispatchingTaskId = task.id;
-      dominoState.error = "";
+    async function dispatch(task, memberId) {
+      if (d !== domino || d.busy) return;
+      d.busy = task.id;
+      d.error = "";
       renderDominoSuggestions();
       try {
-        await api("POST", `/api/tasks/${encodeURIComponent(task.id)}/assign-and-dispatch`, {
-          memberId,
-          mode: "develop",
-        });
-        if (dominoState) {
-          dominoState.tasks = dominoState.tasks.filter((item) => item.id !== task.id);
-          dominoState.dispatchingTaskId = "";
-          dominoState.pickerTaskId = "";
-        }
-        renderDominoSuggestions();
-        await applied({ action: "dispatch", taskId: task.id }, `已一键派发新解锁任务「${task.title}」`);
+        await api("POST", "/api/tasks/" + encodeURIComponent(task.id) + "/assign-and-dispatch", { memberId, mode: "develop" });
+        d.tasks = d.tasks.filter(t => t.id !== task.id);
+        d.picker = "";
+        if (getState().currentProjectId === d.projectId)
+          await applied({ action: "dispatch", taskId: task.id }, "已一键派发新解锁任务「" + task.title + "」");
       } catch (err) {
-        if (dominoState) {
-          dominoState.dispatchingTaskId = "";
-          dominoState.error = err?.message || "一键派发失败";
-          renderDominoSuggestions();
-        }
+        d.error = err.message || "一键派发失败";
+      } finally {
+        d.busy = "";
+        renderDominoSuggestions();
       }
     }
 
-    for (const task of liveTasks) {
-      const item = document.createElement("div");
-      item.className = "domino-suggest-item";
+    for (const task of d.tasks) {
+      const item = node("div", "domino-suggest-item"), row = node("div", "domino-suggest-row");
       item.dataset.dominoTaskId = task.id;
-      const row = document.createElement("div");
-      row.className = "domino-suggest-row";
-      const name = document.createElement("span");
-      name.className = "domino-suggest-name";
-      name.textContent = task.title;
+      const name = node("span", "domino-suggest-name", task.title);
       name.title = task.title;
-
-      const actions = document.createElement("div");
-      actions.className = "domino-suggest-actions";
-
-      const viewBtn = document.createElement("button");
-      viewBtn.type = "button";
-      viewBtn.className = "btn btn-ghost btn-xs";
-      viewBtn.textContent = "选中查看";
-      viewBtn.addEventListener("click", () => navigate("select_task", { taskId: task.id }));
-
-      const boundMember = task.assignee
-        ? runnableMembers.find((m) => m.id === task.assignee || m.name === task.assignee)
-        : null;
-      const isDispatching = dominoState.dispatchingTaskId === task.id;
-      const dispatchBtn = document.createElement("button");
-      dispatchBtn.type = "button";
-      dispatchBtn.className = "btn btn-xs btn-primary";
-      dispatchBtn.disabled = Boolean(dominoState.dispatchingTaskId);
-      dispatchBtn.textContent = isDispatching
-        ? "派发中…"
-        : boundMember ? `一键派发 @${boundMember.name}` : "一键派发";
-      dispatchBtn.addEventListener("click", () => {
-        if (boundMember) {
-          dispatchUnlockedTask(task, boundMember.id);
-        } else if (dominoState) {
-          dominoState.pickerTaskId = dominoState.pickerTaskId === task.id ? "" : task.id;
-          dominoState.error = "";
-          renderDominoSuggestions();
-        }
-      });
-
-      actions.append(viewBtn, dispatchBtn);
+      const actions = node("div", "domino-suggest-actions");
+      const bound = task.assignee && members.find(m => m.id === task.assignee || m.name === task.assignee);
+      const label = d.busy === task.id ? "派发中…" : "一键派发" + (bound ? " @" + bound.name : "");
+      const sendTask = button(label, () => {
+        if (bound) return dispatch(task, bound.id);
+        d.picker = d.picker === task.id ? "" : task.id;
+        d.error = "";
+        renderDominoSuggestions();
+      }, "btn btn-xs btn-primary");
+      sendTask.disabled = !!d.busy;
+      actions.append(button("选中查看", () => navigate("select_task", { taskId: task.id }), "btn btn-ghost btn-xs"), sendTask);
       row.append(name, actions);
       item.append(row);
-
-      if (dominoState.pickerTaskId === task.id) {
-        const picker = document.createElement("div");
-        picker.className = "domino-member-picker";
-        if (!runnableMembers.length) {
-          picker.textContent = "暂无可用执行成员，请先在设置中启用 AI 客户端或点击「选中查看」。";
-        } else {
-          const hint = document.createElement("span");
-          hint.textContent = "选择执行者：";
-          picker.append(hint);
-          for (const member of runnableMembers.slice(0, 6)) {
-            const mb = document.createElement("button");
-            mb.type = "button";
-            mb.className = "btn btn-xs";
-            mb.textContent = `@${member.name}`;
-            mb.disabled = Boolean(dominoState.dispatchingTaskId);
-            mb.addEventListener("click", () => dispatchUnlockedTask(task, member.id));
-            picker.append(mb);
-          }
+      if (d.picker === task.id) {
+        const picker = node("div", "domino-member-picker", members.length ? "选择执行者：" : "暂无可用执行成员，请先在设置中启用 AI 客户端或点击「选中查看」。");
+        for (const m of members.slice(0, 6)) {
+          const pick = button("@" + m.name, () => dispatch(task, m.id));
+          pick.disabled = !!d.busy;
+          picker.append(pick);
         }
         item.append(picker);
       }
-
       list.append(item);
     }
-
-    card.append(list);
-    if (dominoState.error) {
-      const errEl = document.createElement("div");
-      errEl.className = "domino-suggest-err";
-      errEl.textContent = dominoState.error;
-      card.append(errEl);
-    }
+    if (d.error) card.append(node("div", "domino-suggest-err", d.error));
     dominoHost.append(card);
+    dominoHost.hidden = false;
   }
-  function showDominoUnlocks({ projectId, completedTaskId, completedTitle, unlockedTasks = [] } = {}) {
-    const s = getState();
-    const pid = projectId || s.currentProjectId;
-    if (!pid || pid !== s.currentProjectId || !unlockedTasks.length) return;
-    const existing = dominoState && dominoState.projectId === pid ? dominoState.tasks : [];
-    const merged = new Map(existing.map((t) => [t.id, t]));
-    for (const t of unlockedTasks) {
-      if (t?.id) merged.set(t.id, t);
-    }
-    dominoState = {
-      projectId: pid,
-      completedTaskId: completedTaskId || "",
-      completedTitle: completedTitle || "",
-      tasks: [...merged.values()],
-      pickerTaskId: "",
-      dispatchingTaskId: "",
-      error: "",
-    };
+  function showDominoUnlocks({ projectId = getState().currentProjectId, completedTitle, unlockedTasks = [] } = {}) {
+    if (!projectId || projectId !== getState().currentProjectId || !unlockedTasks.length) return;
+    if (domino?.projectId !== projectId) domino = { projectId, tasks: [] };
+    domino.title = completedTitle;
+    domino.tasks = [...new Map([...domino.tasks, ...unlockedTasks].filter(t => t?.id).map(t => [t.id, t])).values()];
     renderDominoSuggestions();
   }
   let lastActivity = "";
@@ -220,7 +137,7 @@ export function createCommandDock({ getState, api, navigate, applied }) {
     if (key === lastActivity) return;
     lastActivity = key;
     activity.replaceChildren(...rows.map(({ id, phase, text, alert }) => {
-      const line = document.createElement("div");
+      const line = node("div");
       line.dataset.activityTask = id;
       line.dataset.phase = phase;
       line.classList.toggle("is-alert", alert);
@@ -228,11 +145,9 @@ export function createCommandDock({ getState, api, navigate, applied }) {
       return line;
     }));
   }
-  let scope, selection, pending, busy = false, available = false, generation = 0;
+  let scope, selection, pending, busy = false, available = false, generation = 0, reportProject = "", reported = false;
   function bubble(text, type = "") {
-    const row = document.createElement("div");
-    row.className = type;
-    row.textContent = text;
+    const row = node("div", type, text);
     log.append(row);
     if (log.childElementCount > 60) log.firstElementChild.remove();
     log.scrollTop = log.scrollHeight;
@@ -247,27 +162,58 @@ export function createCommandDock({ getState, api, navigate, applied }) {
   function cancel(id) {
     return api("POST", "/api/secretary/turn/" + encodeURIComponent(id) + "/cancel", {}).catch(() => {});
   }
+  function syncWorkspaceReport(state) {
+    const projectId = state.currentProjectId || "";
+    if (projectId !== reportProject) { reportProject = projectId; reported = false; }
+    if (!projectId || reported === true) return;
+    const telemetry = state.telemetry;
+    if (!telemetry) {
+      if (!reported) bubble("正在核验当前工程、分支、改动与代码行数…", "mini-hint");
+      reported = "pending";
+      return;
+    }
+    if (telemetry.projectId !== projectId) return;
+    if (telemetry.error) {
+      reported = true;
+      bubble(`工程核验失败：${telemetry.error}`, "mini-error");
+      return;
+    }
+    const text = formatWorkspaceReport(telemetry, state.projects, projectId);
+    if (!text) return;
+    reported = true;
+    const row = bubble(text, "mini-workspace-report");
+    row.dataset.workspaceReport = projectId;
+    for (const [action, label] of [["workspace_changes", "改动详情"], ["code_stats", "代码统计"]]) {
+      const open = node("button", "btn btn-xs");
+      open.dataset.workspaceView = action;
+      open.textContent = label;
+      open.addEventListener("click", () => navigate(action, { projectId }));
+      row.append(open);
+    }
+  }
   function sync() {
     const s = getState(), cfg = s.secretaryConfig;
     syncActivity(s);
     renderDominoSuggestions();
     const task = s.tasks.find(t => t.id === s.selectedTaskId && t.projectId === s.currentProjectId);
     const project = s.projects.find(p => p.id === s.currentProjectId);
-    available = Boolean(cfg?.enabled && cfg.providerKind === "local" && cfg.local?.installed);
-    const label = !cfg ? "检测中" : cfg.externalApiEnabled ? "Lite 模式" : !cfg.local?.installed ? "未安装" :
+    const localReady = Boolean(cfg?.enabled && cfg.providerKind === "local" && cfg.local?.installed);
+    available = Boolean(localReady || project);
+    const label = !cfg ? "检测中" : !localReady && project ? "结构化核验" : cfg.externalApiEnabled ? "Lite 模式" : !cfg.local?.installed ? "未安装" :
       !cfg.enabled ? "已停用" : "Qwen3 · 本机";
     byId("mini-runtime").textContent = label;
     target.textContent = task ? "当前任务 · " + task.title : project?.name || "未选择工程";
     target.title = target.textContent;
-    const next = JSON.stringify([s.currentProjectId, label]);
+    const next = s.currentProjectId;
     if (next !== scope || selection !== task?.id) {
       if (pending) cancel(pending);
       if (next !== scope) {
         scope = next;
         log.replaceChildren();
         input.value = "";
-        bubble(available ? "可直接提问，或让我修改任务、分配成员。更改前会请你确认。" :
-          cfg?.externalApiEnabled ? "本机指令窗在 Lite 模式下不可用。请使用多 AI 对话。" :
+        bubble(localReady ? "可直接提问，或让我修改任务、分配成员。更改前会请你确认。" : project ?
+          "可查工程清单、改动、任务进度和成员额度，也可打开账本。修改与派工需启用本机模型。" :
+          cfg?.externalApiEnabled ? "Lite 模式下可使用工程核验，其他指令请使用多 AI 对话。" :
           "请在智能助手设置中启用本机模型。", "mini-hint");
       } else if (pending) {
         log.querySelector(".mini-confirm")?.remove();
@@ -276,19 +222,21 @@ export function createCommandDock({ getState, api, navigate, applied }) {
         log.lastElementChild.textContent = "已切换任务，忽略上一条指令。";
       }
       selection = task?.id;
+      log.querySelectorAll(".mini-compare").forEach(c => c.remove());
       generation++;
       pending = null;
       busy = false;
     }
+    syncWorkspaceReport(s);
     controls();
   }
   function confirmRow(row, data, token) {
     pending = data.turnId;
-    const buttons = document.createElement("div");
-    buttons.className = "mini-confirm";
+    const buttons = node("div", "mini-confirm");
     const finish = async accept => {
       if (busy || token !== generation || pending !== data.turnId) return;
       buttons.remove();
+      row.querySelector(".mini-compare")?.remove();
       pending = null;
       if (!accept) {
         cancel(data.turnId);
@@ -312,10 +260,7 @@ export function createCommandDock({ getState, api, navigate, applied }) {
       }
     };
     for (const accept of [true, false]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn-xs" + (accept ? " btn-primary" : "");
-      button.textContent = accept ? (data.command.action === "dispatch" ? "确认派工" : "确认") : "取消";
+      const button = node("button", "btn btn-xs" + (accept ? " btn-primary" : ""), accept ? (data.command.action === "dispatch" ? "确认派工" : "确认") : "取消");
       button.addEventListener("click", () => finish(accept));
       buttons.append(button);
     }
@@ -349,8 +294,27 @@ export function createCommandDock({ getState, api, navigate, applied }) {
         if (result.pending) cancel(result.turnId);
         return;
       }
-      row.className = "";
+      row.className = result.workspaceReport ? "mini-workspace-report" : "";
       row.textContent = result.command.message;
+      if (result.workspaceReport) row.dataset.workspaceQuery = result.workspaceReport.kind;
+      if (result.dispatchCompare) {
+        const id = result.turnId;
+        row.append(comparisonCard(result, getState().members, async choice => {
+          if (token !== generation || busy || (pending && pending !== id)) return;
+          busy = true;
+          controls();
+          try {
+            const picked = await api("POST", "/api/secretary/turn/" + encodeURIComponent(id) + "/select", { choice });
+            if (token !== generation) return cancel(id);
+            row.textContent = picked.command.message;
+            confirmRow(row, picked, token);
+          } catch (err) {
+            if (token === generation) bubble(err.message, "mini-error");
+          } finally {
+            if (token === generation) { busy = false; controls(); }
+          }
+        }));
+      }
       if (result.pending) confirmRow(row, result, token);
       else navigate(result.command.action);
     } catch (err) {
@@ -382,12 +346,10 @@ export function createCommandDock({ getState, api, navigate, applied }) {
     if (text.endsWith("」")) input.setSelectionRange(text.length - 1, text.length - 1);
     if (text === "打开账本") form.requestSubmit();
     if (text.endsWith("@")) {
-      const members = getState().members.filter(m => m.kind !== "mcp" && m.enabled !== false);
+      const members = getState().members.filter(m => m.kind !== "mcp" && m.enabled !== false && !m.hiddenCard);
       const row = bubble(members.length ? "选择执行者 " : "请先在设置中添加执行成员。", "mini-hint");
       for (const member of members) {
-        const b = document.createElement("button");
-        b.className = "btn btn-xs";
-        b.textContent = member.name;
+        const b = node("button", "btn btn-xs", member.name);
         b.onclick = () => {
           if (input.disabled) return;
           input.value = text + member.name;

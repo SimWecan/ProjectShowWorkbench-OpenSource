@@ -42,18 +42,73 @@ export function detectCliAdapter(member, executable) {
   return "unknown";
 }
 
-export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd = "", outputFile = "" } = {}) {
+export function collectCliHandoffPaths({ handoffBundle = null, handoffPath = "", attachments = [], cwd = "" } = {}) {
+  const paths = [];
+  const push = (p) => {
+    const clean = String(p || "").trim();
+    if (!clean || clean.includes("\0")) return;
+    const resolved = cwd && !path.isAbsolute(clean) ? path.resolve(cwd, clean) : clean;
+    if (!paths.includes(resolved)) paths.push(resolved);
+  };
+  if (handoffPath) push(handoffPath);
+  if (handoffBundle && typeof handoffBundle === "object") {
+    push(handoffBundle.bundleRelPath || handoffBundle.bundlePath);
+    push(handoffBundle.promptRelPath);
+    push(handoffBundle.source?.relPath);
+    push(handoffBundle.visualArtifacts?.originalImage?.relPath);
+    push(handoffBundle.visualArtifacts?.annotatedImage?.relPath);
+    push(handoffBundle.visualArtifacts?.maskImage?.relPath);
+    for (const att of handoffBundle.attachments || []) push(att?.relPath || att);
+  }
+  for (const att of Array.isArray(attachments) ? attachments : []) push(att?.relPath || att?.path || att);
+  return paths;
+}
+
+export function injectHandoffPathsIntoPrompt(prompt, { handoffBundle = null, handoffPath = "", attachments = [], cwd = "" } = {}) {
+  const basePrompt = String(prompt || "");
+  const paths = collectCliHandoffPaths({ handoffBundle, handoffPath, attachments, cwd });
+  if (!paths.length) return { prompt: basePrompt, injectedPaths: [], primaryHandoffPath: "" };
+  const primary = paths[0];
+  const block = [
+    "[ProjectShow 多模态交接包路径（只读参考，请先读取再执行）]",
+    ...paths.map((p, idx) => `${idx === 0 ? "- 主交接包" : "- 附件"}: ${p}`),
+  ].join("\n");
+  return {
+    prompt: basePrompt ? `${basePrompt}\n\n${block}` : block,
+    injectedPaths: paths,
+    primaryHandoffPath: primary,
+  };
+}
+
+export function buildCliChatInvocation(
+  member,
+  { prompt, mode = "discuss", cwd = "", outputFile = "", handoffBundle = null, handoffPath = "", attachments = [] } = {}
+) {
   const { executable, baseArgs } = resolveCliExecutable(member?.cliCommand);
   if (!executable) {
     return { ok: false, error: `成员 @${member?.name || "CLI"} 未配置可执行命令路径` };
   }
 
+  const injected = injectHandoffPathsIntoPrompt(prompt, { handoffBundle, handoffPath, attachments, cwd });
+  const finalPrompt = injected.prompt;
   const adapter = detectCliAdapter(member, executable);
   const safeMode = mode === "develop" ? "develop" : "discuss";
 
   if (Array.isArray(member?.cliChatArgs) && member.cliChatArgs.length > 0) {
-    const args = member.cliChatArgs.map((arg) => String(arg).replaceAll("{prompt}", prompt));
-    return { ok: true, adapter: "custom", executable, args: [...baseArgs, ...args], readsOutputFile: false };
+    const args = member.cliChatArgs.map((arg) =>
+      String(arg)
+        .replaceAll("{prompt}", finalPrompt)
+        .replaceAll("{handoffPath}", injected.primaryHandoffPath || "")
+    );
+    return {
+      ok: true,
+      adapter: "custom",
+      executable,
+      args: [...baseArgs, ...args],
+      readsOutputFile: false,
+      injectedPaths: injected.injectedPaths,
+      primaryHandoffPath: injected.primaryHandoffPath,
+    };
   }
 
   switch (adapter) {
@@ -62,7 +117,7 @@ export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd =
       const args = [
         ...baseArgs,
         "-p",
-        prompt,
+        finalPrompt,
         "--output-format",
         "text",
         "--mode",
@@ -71,7 +126,7 @@ export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd =
         "90s",
       ];
       if (cwd) args.push("--add-dir", cwd);
-      return { ok: true, adapter: "agy", executable, args, readsOutputFile: false };
+      return { ok: true, adapter: "agy", executable, args, readsOutputFile: false, injectedPaths: injected.injectedPaths, primaryHandoffPath: injected.primaryHandoffPath };
     }
     case "codex": {
       // OpenAI Codex CLI: 官方 codex exec + -o 输出最终回复文件，discuss 模式强制 read-only 沙箱
@@ -86,8 +141,8 @@ export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd =
       ];
       if (cwd) args.push("-C", cwd);
       if (outputFile) args.push("-o", outputFile);
-      args.push(prompt);
-      return { ok: true, adapter: "codex", executable, args, readsOutputFile: Boolean(outputFile) };
+      args.push(finalPrompt);
+      return { ok: true, adapter: "codex", executable, args, readsOutputFile: Boolean(outputFile), injectedPaths: injected.injectedPaths, primaryHandoffPath: injected.primaryHandoffPath };
     }
     case "dsh": {
       // DeepSeek Harness CLI: 官方 --profile headless 单次任务模式
@@ -97,17 +152,17 @@ export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd =
         "headless",
         "--approval-policy",
         "never",
-        prompt,
+        finalPrompt,
       ];
-      return { ok: true, adapter: "dsh", executable, args, readsOutputFile: false };
+      return { ok: true, adapter: "dsh", executable, args, readsOutputFile: false, injectedPaths: injected.injectedPaths, primaryHandoffPath: injected.primaryHandoffPath };
     }
     case "claude": {
-      const args = [...baseArgs, "-p", prompt, "--output-format", "text"];
-      return { ok: true, adapter: "claude", executable, args, readsOutputFile: false };
+      const args = [...baseArgs, "-p", finalPrompt, "--output-format", "text"];
+      return { ok: true, adapter: "claude", executable, args, readsOutputFile: false, injectedPaths: injected.injectedPaths, primaryHandoffPath: injected.primaryHandoffPath };
     }
     case "gemini": {
-      const args = [...baseArgs, "-p", prompt];
-      return { ok: true, adapter: "gemini", executable, args, readsOutputFile: false };
+      const args = [...baseArgs, "-p", finalPrompt];
+      return { ok: true, adapter: "gemini", executable, args, readsOutputFile: false, injectedPaths: injected.injectedPaths, primaryHandoffPath: injected.primaryHandoffPath };
     }
     default:
       return {
@@ -120,7 +175,17 @@ export function buildCliChatInvocation(member, { prompt, mode = "discuss", cwd =
 
 export async function sendCliChat(
   member,
-  { prompt, systemPrompt = "", mode = "discuss", cwd = "", timeoutMs = 90_000, signal: externalSignal = null } = {}
+  {
+    prompt,
+    systemPrompt = "",
+    mode = "discuss",
+    cwd = "",
+    timeoutMs = 90_000,
+    signal: externalSignal = null,
+    handoffBundle = null,
+    handoffPath = "",
+    attachments = [],
+  } = {}
 ) {
   const started = Date.now();
   const safeCwd = cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? cwd : process.cwd();
@@ -134,6 +199,9 @@ export async function sendCliChat(
     mode,
     cwd: safeCwd,
     outputFile: tmpOutFile,
+    handoffBundle,
+    handoffPath,
+    attachments,
   });
 
   if (!spec.ok) {
@@ -150,6 +218,8 @@ export async function sendCliChat(
     PATH: mergedPath,
     NO_COLOR: "1",
     TERM: "dumb",
+    ...(spec.primaryHandoffPath ? { PROJECTSHOW_HANDOFF_PATH: spec.primaryHandoffPath } : {}),
+    ...(handoffBundle?.id ? { PROJECTSHOW_HANDOFF_ID: String(handoffBundle.id) } : {}),
   };
 
   return new Promise((resolve) => {
@@ -284,6 +354,7 @@ export async function sendCliChat(
           latencyMs,
           exitCode: 0,
           reply: scrubSecrets(replyText),
+          ...(spec.injectedPaths?.length ? { handoffInjected: true, injectedPaths: spec.injectedPaths } : {}),
         });
         return;
       }

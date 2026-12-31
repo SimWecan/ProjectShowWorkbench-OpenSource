@@ -29,7 +29,10 @@ function totals(rows, config) {
   for (const row of rows) {
     totalTokens += Number(row.totalTokens) || 0;
     costUsd += computeRecordCostUsd(row, row.model, {
-      isLocalZeroCost: row.isLocalZeroCost, customPricing: config.customPricing,
+      isLocalZeroCost: row.isLocalZeroCost,
+      customPricing: config.customPricing,
+      pricingSchedule: config.pricingSchedule || [],
+      ts: row.ts,
     });
   }
   return { calls: rows.length, totalTokens, costUsd: Number(costUsd.toFixed(8)),

@@ -1,3 +1,4 @@
+import { node as createNode } from "./dom.js";
 /**
  * web/console/secretary-memory.js — M6-P2 「秘书记忆与习惯」全局 / 当前工程双 Tab 透明管理抽屉
  */
@@ -25,11 +26,13 @@ export function createSecretaryMemoryDrawer({
   onConfigRefresh,
   documentRef = document,
 } = {}) {
-  const modal = documentRef.getElementById("sec-memory-modal");
-  const tabGlobal = documentRef.getElementById("sec-mem-tab-global");
-  const tabProject = documentRef.getElementById("sec-mem-tab-project");
-  const paneGlobal = documentRef.getElementById("sec-mem-pane-global");
-  const paneProject = documentRef.getElementById("sec-mem-pane-project");
+  const node = (tag, cls, text) => createNode(tag, cls, text, documentRef);
+  const byId = id => documentRef.getElementById(id);
+  const modal = byId("sec-memory-modal");
+  const tabGlobal = byId("sec-mem-tab-global");
+  const tabProject = byId("sec-mem-tab-project");
+  const paneGlobal = byId("sec-mem-pane-global");
+  const paneProject = byId("sec-mem-pane-project");
 
   let activeTab = "global";
   let returnFocusEl = null;
@@ -41,8 +44,8 @@ export function createSecretaryMemoryDrawer({
   }
 
   function updateEntryBadges(stats) {
-    const topBtn = documentRef.getElementById("btn-open-sec-memory");
-    const settingsSub = documentRef.getElementById("sec-memory-settings-summary");
+    const topBtn = byId("btn-open-sec-memory");
+    const settingsSub = byId("sec-memory-settings-summary");
     const total = Number(stats?.totalActiveCount) || 0;
     const pending = Number(stats?.pendingProposalCount) || 0;
     if (topBtn) {
@@ -103,8 +106,7 @@ export function createSecretaryMemoryDrawer({
     if (!container) return;
     container.textContent = "";
     if (!entries?.length) {
-      const empty = documentRef.createElement("div");
-      empty.className = "sec-mem-empty";
+      const empty = node("div", "sec-mem-empty");
       empty.textContent = scope === "project"
         ? "当前工程尚无长期记忆。可在上方手动添加，或在对话中输入「@智能助手 记住本工程…」即时教导。"
         : "尚无全局个人习惯条目。可在对话中输入「@智能助手 全局记住…」或在上方手动添加。";
@@ -113,25 +115,17 @@ export function createSecretaryMemoryDrawer({
     }
 
     entries.forEach((entry) => {
-      const card = documentRef.createElement("div");
-      card.className = `sec-mem-item${entry.archived ? " is-archived" : ""}`;
+      const card = node("div", `sec-mem-item${entry.archived ? " is-archived" : ""}`);
 
-      const head = documentRef.createElement("div");
-      head.className = "sec-mem-item-head";
+      const head = node("div", "sec-mem-item-head");
 
-      const metaLeft = documentRef.createElement("div");
-      metaLeft.className = "sec-mem-tags";
+      const metaLeft = node("div", "sec-mem-tags");
 
-      const catTag = documentRef.createElement("span");
-      catTag.className = "sec-mem-tag cat";
-      catTag.textContent = CATEGORY_LABELS[entry.category] || entry.category;
+      const catTag = node("span", "sec-mem-tag cat", CATEGORY_LABELS[entry.category] || entry.category);
 
-      const srcTag = documentRef.createElement("span");
-      srcTag.className = `sec-mem-tag src-${entry.source || "manual"}`;
-      srcTag.textContent = SOURCE_LABELS[entry.source] || "手动";
+      const srcTag = node("span", `sec-mem-tag src-${entry.source || "manual"}`, SOURCE_LABELS[entry.source] || "手动");
 
-      const statSpan = documentRef.createElement("span");
-      statSpan.className = "sec-mem-stat";
+      const statSpan = node("span", "sec-mem-stat");
       const weightVal = typeof entry.effectiveWeight === "number" ? entry.effectiveWeight.toFixed(2) : (entry.weight || 1);
       const statusSuffix = entry.archived
         ? ` · 已归档(${entry.archivedReason === "consecutive_rejections" ? "连续否决淘汰" : (entry.archivedReason === "stale_decay" ? "过期衰减" : "手动")})`
@@ -140,22 +134,15 @@ export function createSecretaryMemoryDrawer({
 
       metaLeft.append(catTag, srcTag, statSpan);
 
-      const ops = documentRef.createElement("div");
-      ops.className = "sec-mem-ops";
+      const ops = node("div", "sec-mem-ops");
 
-      const editBtn = documentRef.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-xs";
-      editBtn.textContent = editingEntryId === entry.id ? "取消编辑" : "编辑";
+      const editBtn = node("button", "btn btn-xs", editingEntryId === entry.id ? "取消编辑" : "编辑");
       editBtn.addEventListener("click", () => {
         editingEntryId = editingEntryId === entry.id ? null : entry.id;
         renderAll();
       });
 
-      const toggleArcBtn = documentRef.createElement("button");
-      toggleArcBtn.type = "button";
-      toggleArcBtn.className = "btn btn-xs";
-      toggleArcBtn.textContent = entry.archived ? "恢复启用" : "归档";
+      const toggleArcBtn = node("button", "btn btn-xs", entry.archived ? "恢复启用" : "归档");
       toggleArcBtn.addEventListener("click", async () => {
         try {
           await api("PATCH", `/api/secretary/memory/${encodeURIComponent(entry.id)}`, {
@@ -170,10 +157,7 @@ export function createSecretaryMemoryDrawer({
         }
       });
 
-      const delBtn = documentRef.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn btn-xs btn-danger";
-      delBtn.textContent = "删除";
+      const delBtn = node("button", "btn btn-xs btn-danger", "删除");
       delBtn.addEventListener("click", async () => {
         try {
           const qs = `?scope=${encodeURIComponent(scope)}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ""}`;
@@ -190,25 +174,20 @@ export function createSecretaryMemoryDrawer({
       card.appendChild(head);
 
       if (editingEntryId === entry.id) {
-        const editWrap = documentRef.createElement("div");
-        editWrap.className = "sec-mem-edit-box";
-        const catSel = documentRef.createElement("select");
-        catSel.className = "pill-select";
+        const editWrap = node("div", "sec-mem-edit-box");
+        const catSel = node("select", "pill-select");
         Object.entries(CATEGORY_LABELS).forEach(([k, lbl]) => {
-          const opt = documentRef.createElement("option");
+          const opt = node("option");
           opt.value = k;
           opt.textContent = lbl;
           if (k === entry.category) opt.selected = true;
           catSel.appendChild(opt);
         });
-        const inp = documentRef.createElement("input");
+        const inp = node("input");
         inp.type = "text";
         inp.value = entry.content || "";
         inp.className = "sec-mem-edit-input";
-        const saveBtn = documentRef.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "btn btn-xs btn-primary";
-        saveBtn.textContent = "保存";
+        const saveBtn = node("button", "btn btn-xs btn-primary", "保存");
         saveBtn.addEventListener("click", async () => {
           const nextContent = inp.value.trim();
           if (!nextContent) return;
@@ -230,9 +209,7 @@ export function createSecretaryMemoryDrawer({
         editWrap.append(catSel, inp, saveBtn);
         card.appendChild(editWrap);
       } else {
-        const body = documentRef.createElement("div");
-        body.className = "sec-mem-content";
-        body.textContent = entry.content;
+        const body = node("div", "sec-mem-content", entry.content);
         card.appendChild(body);
       }
 
@@ -247,22 +224,22 @@ export function createSecretaryMemoryDrawer({
     const p = latestSnapshot.project || {};
 
     // 1. 全局偏好控件同步
-    const sumSel = documentRef.getElementById("sec-mem-summary-style");
-    const toneSel = documentRef.getElementById("sec-mem-tone-style");
-    const polishChk = documentRef.getElementById("sec-mem-auto-polish");
+    const sumSel = byId("sec-mem-summary-style");
+    const toneSel = byId("sec-mem-tone-style");
+    const polishChk = byId("sec-mem-auto-polish");
     if (sumSel && g.preferences?.summaryStyle) sumSel.value = g.preferences.summaryStyle;
     if (toneSel && g.preferences?.toneStyle) toneSel.value = g.preferences.toneStyle;
     if (polishChk) polishChk.checked = Boolean(g.preferences?.autoPolishDirectAt);
 
-    renderEntryList(documentRef.getElementById("sec-mem-global-list"), g.entries || [], {
+    renderEntryList(byId("sec-mem-global-list"), g.entries || [], {
       scope: "global",
       projectId: null,
     });
 
     // 2. 当前工程隔离记忆页
-    const banner = documentRef.getElementById("sec-mem-project-banner");
-    const addProjBtn = documentRef.getElementById("btn-sec-mem-add-proj");
-    const resetProjBtn = documentRef.getElementById("btn-sec-mem-reset-proj");
+    const banner = byId("sec-mem-project-banner");
+    const addProjBtn = byId("btn-sec-mem-add-proj");
+    const resetProjBtn = byId("btn-sec-mem-reset-proj");
     if (banner) {
       if (ctx.projectId) {
         banner.textContent = `🔒 按工程物理隔离：${p.projectName || ctx.projectName || ctx.projectId} (${ctx.projectId}) · 单轮最多检索压缩注入 ~250 Tokens，绝不跨工程串扰`;
@@ -274,28 +251,20 @@ export function createSecretaryMemoryDrawer({
     if (resetProjBtn) resetProjBtn.disabled = !ctx.projectId;
 
     // 高敏感权限边界待确认提议（0 静默自改）
-    const propBox = documentRef.getElementById("sec-mem-proposals-box");
+    const propBox = byId("sec-mem-proposals-box");
     if (propBox) {
       propBox.textContent = "";
       const props = latestSnapshot.pendingProposals || [];
       propBox.classList.toggle("hidden", props.length === 0);
       props.forEach((prop) => {
-        const row = documentRef.createElement("div");
-        row.className = "sec-mem-proposal";
-        const info = documentRef.createElement("div");
-        info.className = "sec-mem-proposal-info";
-        const h = documentRef.createElement("strong");
-        h.textContent = `🛡 高敏感边界询问：${prop.title}`;
-        const d = documentRef.createElement("span");
-        d.textContent = prop.description;
+        const row = node("div", "sec-mem-proposal");
+        const info = node("div", "sec-mem-proposal-info");
+        const h = node("strong", null, `🛡 高敏感边界询问：${prop.title}`);
+        const d = node("span", null, prop.description);
         info.append(h, d);
 
-        const acts = documentRef.createElement("div");
-        acts.className = "sec-mem-ops";
-        const okBtn = documentRef.createElement("button");
-        okBtn.type = "button";
-        okBtn.className = "btn btn-xs btn-primary";
-        okBtn.textContent = "确认采纳";
+        const acts = node("div", "sec-mem-ops");
+        const okBtn = node("button", "btn btn-xs btn-primary", "确认采纳");
         okBtn.addEventListener("click", async () => {
           try {
             await api("POST", `/api/secretary/memory/proposals/${encodeURIComponent(prop.id)}/resolve`, {
@@ -308,10 +277,7 @@ export function createSecretaryMemoryDrawer({
             onStatus?.(`处理提议失败：${err.message}`);
           }
         });
-        const noBtn = documentRef.createElement("button");
-        noBtn.type = "button";
-        noBtn.className = "btn btn-xs";
-        noBtn.textContent = "拒绝";
+        const noBtn = node("button", "btn btn-xs", "拒绝");
         noBtn.addEventListener("click", async () => {
           try {
             await api("POST", `/api/secretary/memory/proposals/${encodeURIComponent(prop.id)}/resolve`, {
@@ -330,7 +296,7 @@ export function createSecretaryMemoryDrawer({
     }
 
     // 成员历史契合度
-    const statsBox = documentRef.getElementById("sec-mem-member-stats");
+    const statsBox = byId("sec-mem-member-stats");
     if (statsBox) {
       statsBox.textContent = "";
       const entries = Object.entries(p.memberStats || {});
@@ -340,34 +306,29 @@ export function createSecretaryMemoryDrawer({
         entries
           .sort((a, b) => (b[1].score || 1) - (a[1].score || 1))
           .forEach(([mName, st]) => {
-            const chip = documentRef.createElement("span");
-            chip.className = "sec-mem-tag cat";
-            chip.textContent = `@${mName} · 权重 ${st.score ?? 1} (采纳${st.accepted || 0} / 改派${st.overridden || 0})`;
+            const chip = node("span", "sec-mem-tag cat", `@${mName} · 权重 ${st.score ?? 1} (采纳${st.accepted || 0} / 改派${st.overridden || 0})`);
             statsBox.appendChild(chip);
           });
       }
     }
 
-    renderEntryList(documentRef.getElementById("sec-mem-project-list"), p.entries || [], {
+    renderEntryList(byId("sec-mem-project-list"), p.entries || [], {
       scope: "project",
       projectId: ctx.projectId || null,
     });
 
     // 3. 自迭代留痕与一键回滚列表
-    const auditBox = documentRef.getElementById("sec-mem-audit-list");
+    const auditBox = byId("sec-mem-audit-list");
     if (auditBox) {
       auditBox.textContent = "";
       const recents = (latestSnapshot.recentIterations || []).slice(0, 8);
       if (!recents.length) {
-        const empty = documentRef.createElement("div");
-        empty.className = "sec-mem-empty";
-        empty.textContent = "尚无自迭代变更记录。";
+        const empty = node("div", "sec-mem-empty", "尚无自迭代变更记录。");
         auditBox.appendChild(empty);
       } else {
         recents.forEach((mut) => {
-          const row = documentRef.createElement("div");
-          row.className = "sec-mem-audit-row";
-          const txt = documentRef.createElement("span");
+          const row = node("div", "sec-mem-audit-row");
+          const txt = node("span");
           const kindLbl = mut.kind === "low_risk_autotune"
             ? "自动微调"
             : (mut.kind === "explicit_teach" ? "显式教导" : "手动修改");
@@ -375,10 +336,7 @@ export function createSecretaryMemoryDrawer({
           row.appendChild(txt);
 
           if (!mut.undone) {
-            const undoBtn = documentRef.createElement("button");
-            undoBtn.type = "button";
-            undoBtn.className = "btn btn-xs";
-            undoBtn.textContent = "回滚";
+            const undoBtn = node("button", "btn btn-xs", "回滚");
             undoBtn.addEventListener("click", async () => {
               try {
                 await api("POST", `/api/secretary/memory/undo/${encodeURIComponent(mut.mutationId)}`, {});
@@ -417,9 +375,9 @@ export function createSecretaryMemoryDrawer({
   });
 
   const saveGlobalPrefs = async () => {
-    const summaryStyle = documentRef.getElementById("sec-mem-summary-style")?.value || "concise";
-    const toneStyle = documentRef.getElementById("sec-mem-tone-style")?.value || "direct";
-    const autoPolishDirectAt = Boolean(documentRef.getElementById("sec-mem-auto-polish")?.checked);
+    const summaryStyle = byId("sec-mem-summary-style")?.value || "concise";
+    const toneStyle = byId("sec-mem-tone-style")?.value || "direct";
+    const autoPolishDirectAt = Boolean(byId("sec-mem-auto-polish")?.checked);
     try {
       await api("PUT", "/api/secretary/memory/preferences", {
         summaryStyle,
@@ -432,13 +390,13 @@ export function createSecretaryMemoryDrawer({
       onStatus?.(`更新全局偏好失败：${err.message}`);
     }
   };
-  documentRef.getElementById("sec-mem-summary-style")?.addEventListener("change", saveGlobalPrefs);
-  documentRef.getElementById("sec-mem-tone-style")?.addEventListener("change", saveGlobalPrefs);
-  documentRef.getElementById("sec-mem-auto-polish")?.addEventListener("change", saveGlobalPrefs);
+  byId("sec-mem-summary-style")?.addEventListener("change", saveGlobalPrefs);
+  byId("sec-mem-tone-style")?.addEventListener("change", saveGlobalPrefs);
+  byId("sec-mem-auto-polish")?.addEventListener("change", saveGlobalPrefs);
 
-  documentRef.getElementById("btn-sec-mem-add-global")?.addEventListener("click", async () => {
-    const inp = documentRef.getElementById("sec-mem-global-input");
-    const cat = documentRef.getElementById("sec-mem-global-cat")?.value || "preference";
+  byId("btn-sec-mem-add-global")?.addEventListener("click", async () => {
+    const inp = byId("sec-mem-global-input");
+    const cat = byId("sec-mem-global-cat")?.value || "preference";
     const content = inp?.value.trim() || "";
     if (!content) return;
     try {
@@ -457,14 +415,14 @@ export function createSecretaryMemoryDrawer({
     }
   });
 
-  documentRef.getElementById("btn-sec-mem-add-proj")?.addEventListener("click", async () => {
+  byId("btn-sec-mem-add-proj")?.addEventListener("click", async () => {
     const ctx = getProjectContext?.() || {};
     if (!ctx.projectId) {
       onStatus?.("请先选择一个本机工程。");
       return;
     }
-    const inp = documentRef.getElementById("sec-mem-proj-input");
-    const cat = documentRef.getElementById("sec-mem-proj-cat")?.value || "convention";
+    const inp = byId("sec-mem-proj-input");
+    const cat = byId("sec-mem-proj-cat")?.value || "convention";
     const content = inp?.value.trim() || "";
     if (!content) return;
     try {
@@ -485,7 +443,7 @@ export function createSecretaryMemoryDrawer({
     }
   });
 
-  documentRef.getElementById("btn-sec-mem-reset-global")?.addEventListener("click", async () => {
+  byId("btn-sec-mem-reset-global")?.addEventListener("click", async () => {
     try {
       await api("POST", "/api/secretary/memory/reset", { scope: "global" });
       await loadSnapshot();
@@ -495,7 +453,7 @@ export function createSecretaryMemoryDrawer({
     }
   });
 
-  documentRef.getElementById("btn-sec-mem-reset-proj")?.addEventListener("click", async () => {
+  byId("btn-sec-mem-reset-proj")?.addEventListener("click", async () => {
     const ctx = getProjectContext?.() || {};
     if (!ctx.projectId) return;
     try {

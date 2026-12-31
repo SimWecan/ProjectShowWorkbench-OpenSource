@@ -1,0 +1,416 @@
+/* web/console/design-tokens.css — T106 统一 Design Token、浅/深色独立层级与 macOS / Win11 双平台原生变量
+ *
+ * 三层解耦契约（严格兼容 web/appearance.js ps-appearance-v1 用户自定义外观权威）：
+ *   L1 (:root)                    — 规范语义回退值、统一 Z-Index/动效/Diff/缺失变量桥接（绝不覆盖 :root 内联用户色）
+ *   L2 ([data-color-scheme=...])  — 浅色 / 深色各自独立调校阴影、描边、毛玻璃浓度与 Diff 对比度（绝不简单反相）
+ *   L3 ([data-platform=...])      — macOS（HIG 毛玻璃 / 0.5px 微边界 / 13px 紧凑 / SF Pro / ⌘ kbd）
+ *                                   与 Win11（Fluent 2 4px/8px / 1px 描边 / Mica / Segoe UI Variable / WinUI 动效）分流
+ *   L4 (Native Feel Hygiene)      — 清理 WebView 滚动条、禁止 Chrome 误选文本、收敛非链接 cursor: pointer
+ */
+
+:root {
+  /* L1: 字体栈与规范等宽 Token（修复 ui-polish.css 未定义 --font-mono） */
+  --ps-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ps-font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
+  --font-mono: var(--ps-font-mono);
+
+  /* 兼容未迁移模块的规范语义别名桥接（消除 crazy-warroom.css / console.html 历史未定义变量） */
+  --sidebar: var(--bg-sidebar);
+  --running: var(--status-running);
+  --success: var(--status-success);
+  --waiting: var(--status-waiting);
+  --error: var(--status-error);
+  --status-danger: var(--status-error);
+  --mint: var(--status-success);
+
+  /* 语义柔和底色与描边（自动跟随用户自定义 18 色） */
+  --ps-hairline: color-mix(in srgb, var(--line), transparent 22%);
+  --ps-subtle-bg: color-mix(in srgb, var(--surface), transparent 45%);
+  --ps-surface-elevated: color-mix(in srgb, var(--surface), var(--text) 3%);
+  --ps-accent-ring: color-mix(in srgb, var(--accent), transparent 65%);
+  --ps-ok-soft: color-mix(in srgb, var(--status-success), transparent 86%);
+  --ps-ok-border: color-mix(in srgb, var(--status-success), transparent 52%);
+  --ps-running-soft: color-mix(in srgb, var(--status-running), transparent 86%);
+  --ps-running-border: color-mix(in srgb, var(--status-running), transparent 50%);
+  --ps-warn-soft: color-mix(in srgb, var(--status-waiting), transparent 86%);
+  --ps-warn-border: color-mix(in srgb, var(--status-waiting), transparent 48%);
+  --ps-err-soft: color-mix(in srgb, var(--status-error), transparent 86%);
+  --ps-err-border: color-mix(in srgb, var(--status-error), transparent 45%);
+
+  /* Diff 语义高亮（默认暗色） */
+  --ps-diff-add-bg: color-mix(in srgb, var(--status-success), transparent 84%);
+  --ps-diff-add-border: color-mix(in srgb, var(--status-success), transparent 36%);
+  --ps-diff-add-text: color-mix(in srgb, var(--status-success) 82%, var(--code-text));
+  --ps-diff-del-bg: color-mix(in srgb, var(--status-error), transparent 84%);
+  --ps-diff-del-border: color-mix(in srgb, var(--status-error), transparent 36%);
+  --ps-diff-del-text: color-mix(in srgb, var(--status-error) 82%, var(--code-text));
+
+  /* 平台默认几何、动效与材质 */
+  --ps-topbar-h: 46px;
+  --ps-statusbar-h: 26px;
+  --ps-ctrl-h: 28px;
+  --ps-border-w: 1px;
+  --ps-hairline-shadow: none;
+  --ps-radius-ctrl-platform: var(--radius-control, 8px);
+  --ps-radius-surf-platform: var(--radius-surface, 12px);
+  --ps-kbd-radius: 5px;
+  --ps-scrollbar-w: 5px;
+  --ps-scrollbar-hover-w: 5px;
+
+  --ps-chrome-bg: var(--titlebar-bg, var(--bg));
+  --ps-sidebar-chrome-bg: var(--bg-sidebar);
+  --ps-chrome-backdrop: none;
+  --ps-popover-bg: color-mix(in srgb, var(--surface), var(--bg) 16%);
+  --ps-popover-backdrop: blur(20px) saturate(150%);
+  --ps-scrim: rgba(4, 8, 14, 0.62);
+
+  --ps-dur-fast: 140ms;
+  --ps-dur-normal: 200ms;
+  --ps-dur-panel: 240ms;
+  --ps-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ps-ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+  --ps-ease: var(--ps-ease-out);
+
+  --ps-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --ps-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.30);
+  --ps-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.42);
+
+  /* 统一 8 档 Z-Index 标尺 */
+  --z-sticky: 10;
+  --z-flow: 18;
+  --z-float-trigger: 30;
+  --z-drawer: 40;
+  --z-monitor: 50;
+  --z-tour: 55;
+  --z-popover: 70;
+  --z-modal: 90;
+}
+
+/* L2: 深色与浅色独立层级调校（严禁直接反相） */
+:root[data-color-scheme="dark"] {
+  --ps-hairline: color-mix(in srgb, var(--line), rgba(255, 255, 255, 0.08) 18%);
+  --ps-subtle-bg: color-mix(in srgb, var(--surface), rgba(255, 255, 255, 0.04) 24%);
+  --ps-surface-elevated: color-mix(in srgb, var(--surface), #FFFFFF 4%);
+  --ps-popover-bg: color-mix(in srgb, var(--surface) 88%, var(--bg));
+  --ps-scrim: rgba(4, 8, 14, 0.64);
+  --ps-kbd-bg: color-mix(in srgb, var(--surface), #FFFFFF 6%);
+  --ps-kbd-border: color-mix(in srgb, var(--line-strong), #FFFFFF 10%);
+  --ps-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  --ps-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --ps-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.32);
+  --ps-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.44);
+}
+
+:root[data-color-scheme="light"] {
+  --ps-hairline: color-mix(in srgb, var(--line), rgba(0, 0, 0, 0.08) 32%);
+  --ps-subtle-bg: color-mix(in srgb, var(--surface), rgba(0, 0, 0, 0.03) 40%);
+  --ps-surface-elevated: color-mix(in srgb, var(--surface), #FFFFFF 55%);
+  --ps-popover-bg: color-mix(in srgb, var(--surface) 92%, #FFFFFF);
+  --ps-scrim: rgba(15, 23, 35, 0.28);
+  --ps-ok-soft: color-mix(in srgb, var(--status-success), transparent 82%);
+  --ps-warn-soft: color-mix(in srgb, var(--status-waiting), transparent 80%);
+  --ps-err-soft: color-mix(in srgb, var(--status-error), transparent 82%);
+  --ps-diff-add-bg: color-mix(in srgb, var(--status-success), transparent 82%);
+  --ps-diff-del-bg: color-mix(in srgb, var(--status-error), transparent 82%);
+  --ps-kbd-bg: color-mix(in srgb, var(--surface), #FFFFFF 60%);
+  --ps-kbd-border: rgba(0, 0, 0, 0.14);
+  --ps-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.10), inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
+  --ps-shadow-sm: 0 0.5px 1px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --ps-shadow-md: 0 4px 14px rgba(0, 0, 0, 0.10), 0 0 1px rgba(0, 0, 0, 0.08);
+  --ps-shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.16), 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+/* L3-A: macOS 原生外壳分流（对齐 ui-macos-design）
+ * 独立浅/深层级、顶栏/侧栏毛玻璃（blur + saturate）、0.5px 微阴影、13px 紧凑排布与 kbd 快捷键标识 */
+:root[data-platform="macos"] {
+  --ps-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+  --ps-font-mono: "SF Mono", Menlo, ui-monospace, SFMono-Regular, Monaco, monospace;
+  --ps-topbar-h: 44px;
+  --ps-ctrl-h: 28px;
+  --ps-border-w: 0.5px;
+  --ps-hairline-shadow: 0 0 0 0.5px var(--ps-hairline);
+  --ps-chrome-bg: color-mix(in srgb, var(--titlebar-bg, var(--bg)) 80%, transparent);
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 84%, transparent);
+  --ps-chrome-backdrop: blur(20px) saturate(180%);
+  --ps-popover-backdrop: blur(24px) saturate(180%);
+  --ps-dur-fast: 140ms;
+  --ps-dur-normal: 200ms;
+  --ps-dur-panel: 240ms;
+  --ps-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ps-ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+  --ps-scrollbar-w: 5px;
+  --ps-scrollbar-hover-w: 6px;
+  --ps-kbd-radius: 5px;
+}
+
+:root[data-platform="macos"][data-color-scheme="light"] {
+  --ps-chrome-bg: color-mix(in srgb, var(--titlebar-bg, var(--bg)) 78%, rgba(255, 255, 255, 0.72));
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 82%, rgba(245, 245, 247, 0.78));
+  --ps-hairline: rgba(0, 0, 0, 0.08);
+  --ps-hairline-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.09), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --ps-shadow-sm: 0 0.5px 1px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+:root[data-platform="macos"][data-color-scheme="dark"] {
+  --ps-chrome-bg: color-mix(in srgb, var(--titlebar-bg, var(--bg)) 80%, rgba(28, 28, 30, 0.65));
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 84%, rgba(36, 36, 38, 0.62));
+  --ps-hairline: rgba(255, 255, 255, 0.09);
+  --ps-hairline-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+/* L3-B: Windows 11 Fluent 2 原生外壳分流（对齐 ui-win11-fluent）
+ * Fluent 4px/8px 控件与浮层几何、1px 官方描边、Mica/Acrylic 层次、Segoe UI Variable 与 WinUI 3 官方动效 */
+:root[data-platform="win11"] {
+  --ps-font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --ps-font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --ps-topbar-h: 46px;
+  --ps-ctrl-h: 30px;
+  --ps-border-w: 1px;
+  --ps-hairline-shadow: 0 0 0 1px var(--ps-hairline);
+  --ps-radius-ctrl-platform: 4px;
+  --ps-radius-surf-platform: 8px;
+  --ps-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 94%, var(--surface));
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 96%, var(--bg));
+  --ps-chrome-backdrop: none;
+  --ps-popover-backdrop: blur(24px) saturate(125%);
+  --ps-dur-fast: 83ms;
+  --ps-dur-normal: 167ms;
+  --ps-dur-panel: 250ms;
+  --ps-ease-out: cubic-bezier(0, 0, 0, 1);
+  --ps-ease-panel: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --ps-shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.08), 0 0 1px rgba(0, 0, 0, 0.08);
+  --ps-shadow-md: 0 8px 16px rgba(0, 0, 0, 0.14), 0 0 1px rgba(0, 0, 0, 0.10);
+  --ps-shadow-lg: 0 32px 64px rgba(0, 0, 0, 0.24), 0 2px 21px rgba(0, 0, 0, 0.16);
+  --ps-scrollbar-w: 4px;
+  --ps-scrollbar-hover-w: 6px;
+  --ps-kbd-radius: 4px;
+}
+
+:root[data-platform="win11"][data-color-scheme="light"] {
+  --ps-hairline: rgba(0, 0, 0, 0.09);
+  --ps-chrome-bg: color-mix(in srgb, var(--bg) 96%, #F3F3F3);
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 96%, #F3F3F3);
+}
+
+:root[data-platform="win11"][data-color-scheme="dark"] {
+  --ps-hairline: rgba(255, 255, 255, 0.08);
+  --ps-chrome-bg: color-mix(in srgb, var(--bg) 94%, #202020);
+  --ps-sidebar-chrome-bg: color-mix(in srgb, var(--bg-sidebar) 94%, #202020);
+}
+
+/* L4: Native Feel WebView 卫生与原生感约束 */
+html,
+body {
+  font-family: var(--ps-font-sans);
+  -webkit-touch-callout: none;
+}
+
+/* 禁止桌面 Chrome 误选文本；仅内容/输入/代码/日志区域允许自由选区 */
+body,
+.titlebar,
+.sidebar,
+.inspector,
+.statusbar,
+.seg-bar,
+.client-strip,
+.secretary-bar,
+.stage-mode-bar,
+.task-filter-bar,
+.foot-title,
+.worker-card-head,
+.worker-card-actions,
+button,
+label,
+summary {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+pre,
+code,
+.task-details,
+.chat-viewport,
+.chat-stream,
+#mini-log,
+.changes-diff,
+.file-modal-body,
+.review-brief-points,
+.review-verify-out,
+.review-verify-err,
+.review-feedback-msg,
+.review-last-rework-text,
+.crazy-msg-text,
+.crazy-diff-files {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Native Feel #21 / #38: 桌面控件与列表行使用系统默认箭头指针，仅超链接保留手型 */
+button,
+[role="tab"],
+[role="menuitem"],
+[role="menuitemradio"],
+summary,
+.btn,
+.seg-tab,
+.task-row,
+.task-filter-btn,
+.task-tree-chevron,
+.task-leaf-summary,
+.ft-dir,
+.ft-file,
+.worker-card,
+.worker-btn,
+.worker-file-chip,
+.policy-btn,
+.policy-opt,
+.project-picker-wrap,
+.project-picker-wrap select,
+.profile-mode-pill,
+.ledger-today-badge,
+.tel-pill-btn,
+.tel-refresh-btn,
+.review-file-row,
+.review-tag-chip,
+.changes-file,
+.crazy-tab,
+#mini-actions button,
+#chat-launch {
+  cursor: default;
+}
+
+a[href] {
+  cursor: pointer;
+}
+
+button:disabled,
+.btn:disabled,
+.worker-btn:disabled {
+  cursor: not-allowed;
+}
+
+/* 平台差异化 WebView 滚动条（清理网页粗轨，保留稳定滚动槽） */
+::-webkit-scrollbar {
+  width: var(--ps-scrollbar-w);
+  height: var(--ps-scrollbar-w);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted), transparent 76%);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted), transparent 46%);
+}
+:root[data-platform="win11"] ::-webkit-scrollbar:hover {
+  width: var(--ps-scrollbar-hover-w);
+  height: var(--ps-scrollbar-hover-w);
+}
+
+#task-tree-box,
+.worker-board-viewport,
+#pane-right-inbox,
+.settings-body,
+.crazy-body,
+.changes-diff {
+  scrollbar-gutter: stable;
+}
+
+/* macOS 与 Win11 平台感知的 <kbd> 快捷键标识 */
+.ps-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--ps-kbd-radius);
+  border: var(--ps-border-w) solid var(--ps-kbd-border, var(--line-strong));
+  background: var(--ps-kbd-bg, var(--code-bg));
+  box-shadow: var(--ps-kbd-shadow, none);
+  color: var(--muted);
+  font-family: var(--ps-font-mono);
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+  pointer-events: none;
+  flex: 0 0 auto;
+}
+
+:root[data-platform="macos"] .kbd-win { display: none; }
+:root[data-platform="win11"] .kbd-mac { display: none; }
+:root:not([data-platform]) .kbd-win { display: none; }
+
+/* macOS 顶栏与侧栏毛玻璃（blur + saturate）与 0.5px 微阴影层次 */
+:root[data-platform="macos"] .titlebar {
+  background: var(--ps-chrome-bg);
+  -webkit-backdrop-filter: var(--ps-chrome-backdrop);
+  backdrop-filter: var(--ps-chrome-backdrop);
+  border-bottom-width: var(--ps-border-w);
+}
+:root[data-platform="macos"] .sidebar,
+:root[data-platform="macos"] .inspector {
+  background: var(--ps-sidebar-chrome-bg);
+  -webkit-backdrop-filter: var(--ps-chrome-backdrop);
+  backdrop-filter: var(--ps-chrome-backdrop);
+}
+:root[data-platform="macos"] .worker-card,
+:root[data-platform="macos"] .review-panel,
+:root[data-platform="macos"] .policy-popover {
+  border-width: var(--ps-border-w);
+  box-shadow: var(--ps-hairline-shadow), var(--ps-shadow-sm);
+}
+:root[data-platform="macos"] .policy-popover {
+  background: var(--ps-popover-bg);
+  -webkit-backdrop-filter: var(--ps-popover-backdrop);
+  backdrop-filter: var(--ps-popover-backdrop);
+  box-shadow: var(--ps-hairline-shadow), var(--ps-shadow-md);
+}
+
+/* Win11 Fluent 2 控件规格、Mica 层次与官方动效节奏 */
+:root[data-platform="win11"] .titlebar {
+  background: var(--ps-chrome-bg);
+  border-bottom: 1px solid var(--ps-hairline);
+}
+:root[data-platform="win11"] .sidebar,
+:root[data-platform="win11"] .inspector {
+  background: var(--ps-sidebar-chrome-bg);
+}
+:root[data-platform="win11"] .btn,
+:root[data-platform="win11"] .project-picker-wrap,
+:root[data-platform="win11"] .task-row,
+:root[data-platform="win11"] .seg-tab,
+:root[data-platform="win11"] .worker-btn {
+  border-radius: min(var(--radius-control, 4px), var(--ps-radius-ctrl-platform));
+  transition-duration: var(--ps-dur-fast);
+  transition-timing-function: var(--ps-ease-out);
+}
+:root[data-platform="win11"] .worker-card,
+:root[data-platform="win11"] .policy-popover,
+:root[data-platform="win11"] .review-panel {
+  border-width: 1px;
+  border-radius: min(var(--radius-surface, 8px), var(--ps-radius-surf-platform));
+}
+:root[data-platform="win11"] .policy-popover {
+  background: var(--ps-popover-bg);
+  backdrop-filter: var(--ps-popover-backdrop);
+  box-shadow: var(--ps-shadow-md);
+}
+
+/* 减弱动态效果：仅把位移动效时长收敛为 0ms，保留即时色彩/聚焦状态反馈 */
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :root[data-platform="macos"],
+  :root[data-platform="win11"] {
+    --ps-dur-fast: 0ms;
+    --ps-dur-normal: 0ms;
+    --ps-dur-panel: 0ms;
+  }
+}

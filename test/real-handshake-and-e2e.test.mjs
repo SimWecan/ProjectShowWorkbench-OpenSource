@@ -457,3 +457,51 @@ test("CLI 启动数据隔离：PROJECTSHOW_DATA_DIR 与 PROJECTSHOW_DRY_RUN 生�
     fs.rmSync(tmpData, { recursive: true, force: true });
   }
 });
+
+
+test("npm run dev uses the ProjectShow server entry", () => {
+  const packageJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  assert.equal(packageJson.scripts.dev, "node server/index.mjs");
+});
+
+test("server CLI accepts --host and --port for local preview", async () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "ps-cli-preview-"));
+  const child = spawn(process.execPath, [
+    path.join(REPO_ROOT, "server/index.mjs"),
+    "--host", "127.0.0.1",
+    "--port", "0",
+  ], {
+    env: {
+      ...process.env,
+      PROJECTSHOW_DATA_DIR: tmpData,
+      PROJECTSHOW_DRY_RUN: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+
+  try {
+    const line = await new Promise((resolve, reject) => {
+      let buf = "";
+      const timer = setTimeout(() => reject(new Error(`CLI preview startup timeout: ${buf}`)), 5000);
+      child.stdout.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        if (buf.includes("[ProjectShow] listening on")) {
+          clearTimeout(timer);
+          resolve(buf);
+        }
+      });
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`CLI preview exited early (${code}): ${buf}`));
+      });
+    });
+
+    assert.match(line, /http:\/\/127\.0\.0\.1:\d+/);
+    assert.doesNotMatch(line, /127\.0\.0\.1:7899/);
+  } finally {
+    child.kill("SIGTERM");
+    await exited;
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});

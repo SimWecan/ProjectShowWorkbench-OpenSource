@@ -778,7 +778,7 @@ export function reconcileThinkingDesktopRecords(
   nativeRecords = [],
   cliRecords = [],
   referenceRecords = [],
-  { customPricing = {}, coveredDates = new Set() } = {}
+  { customPricing = {}, pricingSchedule = [], coveredDates = new Set() } = {}
 ) {
   if (!Array.isArray(referenceRecords) || (!referenceRecords.length && !coveredDates.size)) {
     return mergeAndDeduplicateRecords(nativeRecords, cliRecords);
@@ -903,7 +903,7 @@ export function reconcileThinkingDesktopRecords(
         : computeRecordCostUsd(
             { inputTokens: refInput, outputTokens: refOutput, cachedTokens: refCached, cacheWriteTokens: refCacheWrite },
             ref.model,
-            { customPricing: customPricing || {} }
+            { customPricing: customPricing || {}, pricingSchedule, date: ref.ts ? toLocalDayKey(ref.ts) : "" }
           );
 
       if (projGroups.length === 0 || poolTotalTokens <= 0) {
@@ -1116,6 +1116,7 @@ export function analyzeLedgerRecords(
     rates = null,
     usdToCnyRate = 7.25,
     customPricing = null,
+    pricingSchedule = [],
     projectId = "",
     workspaceId = "",
     client = "",
@@ -1186,7 +1187,7 @@ export function analyzeLedgerRecords(
           ? computeRecordCostUsd(
               { inputTokens, outputTokens, cachedTokens, cacheWriteTokens },
               raw.model,
-              { isLocalZeroCost, customPricing: customPricing || {} }
+              { isLocalZeroCost, customPricing: customPricing || {}, pricingSchedule: pricingSchedule || [], date: raw.ts ? toLocalDayKey(raw.ts) : "" }
             )
           : Math.max(0, Number(raw.costUsd) || 0);
 
@@ -1709,6 +1710,7 @@ export function analyzeThinkingDesktopReference(
     rates = null,
     usdToCnyRate = 7.25,
     customPricing = null,
+    pricingSchedule = [],
     startDate = "",
     endDate = "",
     todayKey = toLocalDayKey(new Date()),
@@ -1721,6 +1723,7 @@ export function analyzeThinkingDesktopReference(
     rates,
     usdToCnyRate,
     customPricing,
+    pricingSchedule,
     startDate,
     endDate,
     todayKey,

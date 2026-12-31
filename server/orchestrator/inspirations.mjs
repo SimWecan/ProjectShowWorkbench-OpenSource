@@ -511,12 +511,15 @@ export function createInspirationStore({ dataDir, onEvent } = {}) {
     projectName = "",
     title = "",
     rawContent = "",
+    content = "",
+    text = "",
+    rawText = "",
     tags = [],
     needsFollowup = true,
   } = {}) {
-    const cleanContent = scrubSecrets(String(rawContent || "").trim()).slice(0, 4000);
+    const cleanContent = scrubSecrets(String(rawContent || content || text || rawText || "").trim()).slice(0, 4000);
     if (!cleanContent) {
-      throw Object.assign(new Error("灵感内容不能为空"), { statusCode: 400 });
+      throw Object.assign(new Error("灵感内容不能为空（请传 rawContent 或 content 字段）"), { statusCode: 400 });
     }
     const now = new Date().toISOString();
     const item = {
@@ -949,7 +952,7 @@ export function createInspirationStore({ dataDir, onEvent } = {}) {
         .map((s, i) => `${i + 1}. ${s.title}：${s.goal}`)
         .join("\n");
       const cmdPrompt = [
-        `@${member.name} 请根据以下已整理的灵感，为当前工程生成新的工程进度树节点（请输出标准 projectshow-tree JSON 数据块）：`,
+        `@${member.name} 请根据以下已整理的灵感，为当前工程生成新的工程进度树节点（请输出标准 projectshow-tree JSON 数据块，并为每个可执行叶任务一并写入 difficulty [0.1~1.0 复杂度分] 与 direction [planning/coding/refactor/debugging/review/research/ui_design/writing]）：`,
         `灵感标题：${item.title}`,
         `原始想法：${item.rawContent}`,
         stepsText ? `参考拆解步骤：\n${stepsText}` : "",

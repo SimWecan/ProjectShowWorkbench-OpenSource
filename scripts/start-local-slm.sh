@@ -14,6 +14,43 @@ http_threads=${PROJECTSHOW_SLM_HTTP_THREADS:-2}
 [[ $kv_type =~ ^(f16|q8_0|q4_0)$ ]] || { echo 'Invalid KV cache type' >&2; exit 2; }
 [[ $http_threads =~ ^[1-9][0-9]?$ ]] || { echo 'Invalid HTTP threads' >&2; exit 2; }
 [[ -x runtime/llama-server && -s "$model" ]] || { echo 'Run scripts/install-local-slm.sh first' >&2; exit 1; }
+# T9: PROJECTSHOW_SLM_LORA or --lora selects one local GGUF (relative to
+# data/local-slm or absolute). --rollback and --enable-lora change a running
+# server in place. --base starts a fresh server without loading adapter weights.
+adapter=${PROJECTSHOW_SLM_LORA:-}
+case "${1:-}" in
+  --rollback|--enable-lora)
+    [[ $# == 1 ]] || exit 2
+    exec node --input-type=module - "$1" <<'JS'
+import { LocalSlmProvider } from "../../server/secretary/local-slm.mjs";
+const provider = new LocalSlmProvider({ dataDir: "..", keepaliveEnabled: false });
+try {
+  const result = await provider.setLoraEnabled(process.argv[2] === "--enable-lora");
+  console.log(JSON.stringify(result));
+} catch (err) {
+  console.error(err.statusCode ? err.message : "LoRA 切换失败，请检查模型服务");
+  process.exitCode = 1;
+} finally { provider.dispose(); }
+JS
+    ;;
+  --base) [[ $# == 1 ]] || exit 2; adapter= ;;
+  --lora) [[ $# == 2 && -n $2 ]] || exit 2; adapter=$2 ;;
+  "") [[ ! -f .lora-base ]] || adapter= ;;
+  *) echo 'Usage: start-local-slm.sh [--lora FILE | --base | --rollback | --enable-lora]' >&2; exit 2 ;;
+esac
+set --
+if [[ -n "$adapter" ]]; then
+  # llama.cpp treats commas as additional adapters. Resolve the parent before
+  # checking containment so a symlink cannot silently substitute another file.
+  invalid_adapter() { echo 'Invalid local GGUF LoRA adapter' >&2; exit 2; }
+  [[ "$adapter" == *.gguf && "$adapter" != *,* && "$adapter" != *[[:cntrl:]]* ]] || invalid_adapter
+  [[ "$adapter" == /* ]] || adapter="$PWD/$adapter"
+  parent=$(cd -P -- "${adapter%/*}" 2>/dev/null && pwd -P) || invalid_adapter
+  adapter="$parent/${adapter##*/}"
+  [[ "$adapter" == "$(pwd -P)"/* && -f "$adapter" && ! -L "$adapter" && -r "$adapter" &&
+     ! "$adapter" -ef "$model" && "$(head -c 4 "$adapter")" == GGUF ]] || invalid_adapter
+  set -- --lora "$adapter"
+fi
 if [[ ! -e .api-key ]]; then
   (set -C; openssl rand -hex 32 > .api-key)
 fi
@@ -28,4 +65,4 @@ exec env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="${TMPDIR:-/tmp}" \
   --no-context-shift --cache-ram 0 --no-cache-idle-slots --no-cache-prompt --fit off \
   --cache-type-k "$kv_type" --cache-type-v "$kv_type" \
   --batch-size 256 --ubatch-size 128 --flash-attn on --reasoning off \
-  --sleep-idle-seconds "$idle"
+  --sleep-idle-seconds "$idle" "$@"

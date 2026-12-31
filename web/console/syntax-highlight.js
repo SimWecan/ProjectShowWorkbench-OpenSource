@@ -1,75 +1,24 @@
-// Zero-dependency Editor-Grade Syntax Highlighter (safe DOM spans, zero innerHTML)
-const CODE_LANG_MAP = {
-  ".js": { id: "js", label: "JavaScript" },
-  ".mjs": { id: "js", label: "JavaScript (ESM)" },
-  ".cjs": { id: "js", label: "JavaScript (CJS)" },
-  ".jsx": { id: "js", label: "JSX" },
-  ".ts": { id: "js", label: "TypeScript" },
-  ".tsx": { id: "js", label: "TSX" },
-  ".json": { id: "json", label: "JSON" },
-  ".jsonl": { id: "json", label: "JSONL" },
-  ".html": { id: "html", label: "HTML" },
-  ".htm": { id: "html", label: "HTML" },
-  ".xml": { id: "html", label: "XML" },
-  ".svg": { id: "html", label: "SVG" },
-  ".plist": { id: "html", label: "Plist XML" },
-  ".css": { id: "css", label: "CSS" },
-  ".scss": { id: "css", label: "SCSS" },
-  ".swift": { id: "swift", label: "Swift" },
-  ".py": { id: "py", label: "Python" },
-  ".sh": { id: "sh", label: "Shell" },
-  ".zsh": { id: "sh", label: "Zsh" },
-  ".bash": { id: "sh", label: "Bash" },
-  ".ps1": { id: "sh", label: "PowerShell" },
-  ".cmd": { id: "sh", label: "Batch" },
-  ".yaml": { id: "yaml", label: "YAML" },
-  ".yml": { id: "yaml", label: "YAML" },
-  ".toml": { id: "yaml", label: "TOML" },
-  ".env": { id: "yaml", label: "Env" },
-  ".md": { id: "md", label: "Markdown" },
-  ".go": { id: "swift", label: "Go" },
-  ".rs": { id: "swift", label: "Rust" },
-  ".java": { id: "swift", label: "Java" },
-  ".c": { id: "swift", label: "C" },
-  ".cpp": { id: "swift", label: "C++" },
-  ".h": { id: "swift", label: "C Header" },
-};
+const kw = (s) => new Set(s.split(" "));
+const CODE_LANG_MAP = Object.fromEntries([
+  [".js", "js", "JavaScript"], [".mjs", "js", "JavaScript (ESM)"], [".cjs", "js", "JavaScript (CJS)"],
+  [".jsx", "js", "JSX"], [".ts", "js", "TypeScript"], [".tsx", "js", "TSX"],
+  [".json", "json", "JSON"], [".jsonl", "json", "JSONL"],
+  [".html", "html", "HTML"], [".htm", "html", "HTML"], [".xml", "html", "XML"], [".svg", "html", "SVG"], [".plist", "html", "Plist XML"],
+  [".css", "css", "CSS"], [".scss", "css", "SCSS"], [".swift", "swift", "Swift"], [".py", "py", "Python"],
+  [".sh", "sh", "Shell"], [".zsh", "sh", "Zsh"], [".bash", "sh", "Bash"], [".ps1", "sh", "PowerShell"], [".cmd", "sh", "Batch"],
+  [".yaml", "yaml", "YAML"], [".yml", "yaml", "YAML"], [".toml", "yaml", "TOML"], [".env", "yaml", "Env"], [".md", "md", "Markdown"],
+  [".go", "swift", "Go"], [".rs", "swift", "Rust"], [".java", "swift", "Java"], [".c", "swift", "C"], [".cpp", "swift", "C++"], [".h", "swift", "C Header"],
+].map(([k, id, label]) => [k, { id, label }]));
 
 const KW_BY_LANG = {
-  js: new Set([
-    "import", "export", "from", "default", "as", "return", "if", "else", "for", "while", "do",
-    "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "await", "yield",
-    "of", "in", "new", "delete", "typeof", "instanceof", "void",
-  ]),
-  jsDecl: new Set([
-    "const", "let", "var", "function", "async", "class", "extends", "static", "get", "set",
-    "true", "false", "null", "undefined", "this", "super", "interface", "type", "enum",
-  ]),
-  swift: new Set([
-    "import", "return", "if", "else", "guard", "for", "while", "repeat", "switch", "case",
-    "default", "break", "continue", "try", "catch", "throw", "throws", "defer", "where", "in",
-    "async", "await", "as", "is", "package", "go", "select", "match", "use", "mod", "pub", "impl",
-  ]),
-  swiftDecl: new Set([
-    "func", "let", "var", "struct", "class", "enum", "protocol", "extension", "private",
-    "public", "internal", "fileprivate", "open", "static", "override", "final", "weak",
-    "unowned", "mutating", "init", "deinit", "typealias", "fn", "const", "mut", "true",
-    "false", "nil", "null", "self", "Self", "super", "void", "int", "bool", "string",
-  ]),
-  py: new Set([
-    "import", "from", "as", "return", "if", "elif", "else", "for", "while", "break", "continue",
-    "try", "except", "finally", "raise", "with", "yield", "await", "pass", "del", "assert",
-    "in", "is", "not", "and", "or",
-  ]),
-  pyDecl: new Set([
-    "def", "class", "async", "lambda", "global", "nonlocal", "True", "False", "None", "self", "cls",
-  ]),
-  sh: new Set([
-    "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case",
-    "esac", "return", "exit", "break", "continue", "export", "local", "readonly", "set",
-    "unset", "shift", "trap", "function", "param", "try", "catch", "finally", "foreach",
-  ]),
-  shDecl: new Set(["true", "false", "echo", "cd", "rm", "cp", "mv", "mkdir", "curl", "node", "git"]),
+  js: kw("import export from default as return if else for while do switch case break continue try catch finally throw await yield of in new delete typeof instanceof void"),
+  jsDecl: kw("const let var function async class extends static get set true false null undefined this super interface type enum"),
+  swift: kw("import return if else guard for while repeat switch case default break continue try catch throw throws defer where in async await as is package go select match use mod pub impl"),
+  swiftDecl: kw("func let var struct class enum protocol extension private public internal fileprivate open static override final weak unowned mutating init deinit typealias fn const mut true false nil null self Self super void int bool string"),
+  py: kw("import from as return if elif else for while break continue try except finally raise with yield await pass del assert in is not and or"),
+  pyDecl: kw("def class async lambda global nonlocal True False None self cls"),
+  sh: kw("if then else elif fi for in do done while until case esac return exit break continue export local readonly set unset shift trap function param try catch finally foreach"),
+  shDecl: kw("true false echo cd rm cp mv mkdir curl node git"),
 };
 
 export function detectCodeLang(ext, name = "") {
@@ -82,121 +31,63 @@ export function detectCodeLang(ext, name = "") {
 
 function pushTok(out, cls, text) {
   if (!text) return;
-  if (out.length && out[out.length - 1].cls === cls) {
-    out[out.length - 1].text += text;
-  } else {
-    out.push({ cls, text });
+  if (out.length && out[out.length - 1].cls === cls) out[out.length - 1].text += text;
+  else out.push({ cls, text });
+}
+
+function scanQuoted(line, i, quote) {
+  let j = i + 1;
+  while (j < line.length) {
+    if (line[j] === "\\") { j += 2; continue; }
+    if (line[j] === quote) { j += 1; break; }
+    j += 1;
   }
+  return j;
+}
+
+function tryMatch(line, i, re, cls, out) {
+  const m = line.slice(i).match(re);
+  if (!m) return 0;
+  pushTok(out, cls, m[0]);
+  return m[0].length;
+}
+
+function scanBlockComment(line, i, from, ctx, out) {
+  const end = line.indexOf("*/", from);
+  if (end === -1) { pushTok(out, "tok-cmt", line.slice(i)); ctx.inBlockComment = true; return line.length; }
+  pushTok(out, "tok-cmt", line.slice(i, end + 2));
+  ctx.inBlockComment = false;
+  return end + 2;
 }
 
 function tokenizeCodeStyleLine(line, langId, ctx) {
   const out = [];
-  let i = 0;
+  let i = 0, step = 0;
   const len = line.length;
   const kwSet = KW_BY_LANG[langId] || KW_BY_LANG.js;
   const declSet = KW_BY_LANG[`${langId}Decl`] || KW_BY_LANG.jsDecl;
   const hashComment = langId === "py" || langId === "sh" || langId === "yaml";
 
   while (i < len) {
-    if (ctx.inBlockComment) {
-      const end = line.indexOf("*/", i);
-      if (end === -1) {
-        pushTok(out, "tok-cmt", line.slice(i));
-        return out;
-      }
-      pushTok(out, "tok-cmt", line.slice(i, end + 2));
-      ctx.inBlockComment = false;
-      i = end + 2;
-      continue;
-    }
-
-    const ch = line[i];
-    const next = line[i + 1] || "";
-
-    // Comments
-    if (!hashComment && ch === "/" && next === "/") {
-      pushTok(out, "tok-cmt", line.slice(i));
-      break;
-    }
-    if (!hashComment && ch === "/" && next === "*") {
-      const end = line.indexOf("*/", i + 2);
-      if (end === -1) {
-        pushTok(out, "tok-cmt", line.slice(i));
-        ctx.inBlockComment = true;
-        break;
-      }
-      pushTok(out, "tok-cmt", line.slice(i, end + 2));
-      i = end + 2;
-      continue;
-    }
-    if (hashComment && ch === "#") {
-      pushTok(out, "tok-cmt", line.slice(i));
-      break;
-    }
-
-    // Strings ("...", '...', `...`)
+    if (ctx.inBlockComment) { i = scanBlockComment(line, i, i, ctx, out); continue; }
+    const ch = line[i], next = line[i + 1] || "";
+    if ((!hashComment && ch === "/" && next === "/") || (hashComment && ch === "#")) { pushTok(out, "tok-cmt", line.slice(i)); break; }
+    if (!hashComment && ch === "/" && next === "*") { i = scanBlockComment(line, i, i + 2, ctx, out); continue; }
     if (ch === '"' || ch === "'" || (langId === "js" && ch === "`")) {
-      const quote = ch;
-      let j = i + 1;
-      while (j < len) {
-        if (line[j] === "\\") { j += 2; continue; }
-        if (line[j] === quote) { j += 1; break; }
-        j += 1;
-      }
+      const j = scanQuoted(line, i, ch);
       pushTok(out, "tok-str", line.slice(i, j));
       i = j;
       continue;
     }
-
-    // Shell / Env variables ($VAR, ${VAR})
-    if (langId === "sh" && ch === "$") {
-      const m = line.slice(i).match(/^\$(?:\{[A-Za-z0-9_.:-]+\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$])/);
-      if (m) {
-        pushTok(out, "tok-var", m[0]);
-        i += m[0].length;
-        continue;
-      }
-    }
-
-    // Decorators / Swift attributes (@objc, @main, @staticmethod)
-    if ((langId === "swift" || langId === "py") && ch === "@") {
-      const m = line.slice(i).match(/^@[A-Za-z_][A-Za-z0-9_]*/);
-      if (m) {
-        pushTok(out, "tok-kw", m[0]);
-        i += m[0].length;
-        continue;
-      }
-    }
-
-    // Shell flags (--foo, -f)
-    if (langId === "sh" && ch === "-" && (i === 0 || /\s/.test(line[i - 1]))) {
-      const m = line.slice(i).match(/^--?[A-Za-z0-9][A-Za-z0-9_-]*/);
-      if (m) {
-        pushTok(out, "tok-prop", m[0]);
-        i += m[0].length;
-        continue;
-      }
-    }
-
-    // Numbers (hex / float / int)
-    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
-      const m = line.slice(i).match(/^(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?n?)/);
-      if (m) {
-        pushTok(out, "tok-num", m[0]);
-        i += m[0].length;
-        continue;
-      }
-    }
-
-    // Identifiers / Keywords / Functions / Types / Properties
+    if (langId === "sh" && ch === "$" && (step = tryMatch(line, i, /^\$(?:\{[A-Za-z0-9_.:-]+\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$])/, "tok-var", out))) { i += step; continue; }
+    if ((langId === "swift" || langId === "py") && ch === "@" && (step = tryMatch(line, i, /^@[A-Za-z_][A-Za-z0-9_]*/, "tok-kw", out))) { i += step; continue; }
+    if (langId === "sh" && ch === "-" && (i === 0 || /\s/.test(line[i - 1])) && (step = tryMatch(line, i, /^--?[A-Za-z0-9][A-Za-z0-9_-]*/, "tok-prop", out))) { i += step; continue; }
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1])) && (step = tryMatch(line, i, /^(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?n?)/, "tok-num", out))) { i += step; continue; }
     if (/[A-Za-z_$]/.test(ch)) {
-      const m = line.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*/);
-      const word = m[0];
-      const afterIdx = i + word.length;
-      const prevCh = i > 0 ? line[i - 1] : "";
+      const word = line.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*/)[0];
+      const afterIdx = i + word.length, prevCh = i > 0 ? line[i - 1] : "";
       let nextNonSpace = afterIdx;
       while (nextNonSpace < len && line[nextNonSpace] === " ") nextNonSpace += 1;
-
       let cls = "";
       if (kwSet.has(word)) cls = "tok-kw";
       else if (declSet.has(word)) cls = "tok-ctrl";
@@ -204,20 +95,11 @@ function tokenizeCodeStyleLine(line, langId, ctx) {
       else if (prevCh === ".") cls = "tok-prop";
       else if (langId === "js" && line[nextNonSpace] === ":" && (i === 0 || /[\s,{]/.test(prevCh))) cls = "tok-prop";
       else if (/^[A-Z][A-Za-z0-9_]*$/.test(word) && word.length > 1) cls = "tok-type";
-
       pushTok(out, cls, word);
       i = afterIdx;
       continue;
     }
-
-    // Operators & punctuation
-    if (/[{}()[\].,:;?!=<>+\-*/%&|^~]/.test(ch)) {
-      pushTok(out, "tok-op", ch);
-      i += 1;
-      continue;
-    }
-
-    pushTok(out, "", ch);
+    pushTok(out, /[{}()[\].,:;?!=<>+\-*/%&|^~]/.test(ch) ? "tok-op" : "", ch);
     i += 1;
   }
   return out;
@@ -225,31 +107,21 @@ function tokenizeCodeStyleLine(line, langId, ctx) {
 
 function tokenizeJsonLine(line) {
   const out = [];
-  let i = 0;
+  let i = 0, step = 0;
   const len = line.length;
   while (i < len) {
     const ch = line[i];
     if (ch === '"') {
-      let j = i + 1;
-      while (j < len) {
-        if (line[j] === "\\") { j += 2; continue; }
-        if (line[j] === '"') { j += 1; break; }
-        j += 1;
-      }
+      const j = scanQuoted(line, i, '"');
       let k = j;
       while (k < len && line[k] === " ") k += 1;
       pushTok(out, line[k] === ":" ? "tok-prop" : "tok-str", line.slice(i, j));
       i = j;
       continue;
     }
-    if (/[-0-9]/.test(ch)) {
-      const m = line.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-      if (m) { pushTok(out, "tok-num", m[0]); i += m[0].length; continue; }
-    }
-    const lit = line.slice(i).match(/^(?:true|false|null)\b/);
-    if (lit) { pushTok(out, "tok-ctrl", lit[0]); i += lit[0].length; continue; }
-    if (/[{}[\]:,]/.test(ch)) { pushTok(out, "tok-op", ch); i += 1; continue; }
-    pushTok(out, "", ch);
+    if (/[-0-9]/.test(ch) && (step = tryMatch(line, i, /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/, "tok-num", out))) { i += step; continue; }
+    if ((step = tryMatch(line, i, /^(?:true|false|null)\b/, "tok-ctrl", out))) { i += step; continue; }
+    pushTok(out, /[{}[\]:,]/.test(ch) ? "tok-op" : "", ch);
     i += 1;
   }
   return out;
@@ -257,65 +129,24 @@ function tokenizeJsonLine(line) {
 
 function tokenizeCssLine(line, ctx) {
   const out = [];
-  let i = 0;
+  let i = 0, step = 0;
   const len = line.length;
   while (i < len) {
-    if (ctx.inBlockComment) {
-      const end = line.indexOf("*/", i);
-      if (end === -1) { pushTok(out, "tok-cmt", line.slice(i)); return out; }
-      pushTok(out, "tok-cmt", line.slice(i, end + 2));
-      ctx.inBlockComment = false;
-      i = end + 2;
-      continue;
-    }
+    if (ctx.inBlockComment) { i = scanBlockComment(line, i, i, ctx, out); continue; }
     const ch = line[i];
-    if (ch === "/" && line[i + 1] === "*") {
-      const end = line.indexOf("*/", i + 2);
-      if (end === -1) { pushTok(out, "tok-cmt", line.slice(i)); ctx.inBlockComment = true; break; }
-      pushTok(out, "tok-cmt", line.slice(i, end + 2));
-      i = end + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const q = ch;
-      let j = i + 1;
-      while (j < len) {
-        if (line[j] === "\\") { j += 2; continue; }
-        if (line[j] === q) { j += 1; break; }
-        j += 1;
-      }
-      pushTok(out, "tok-str", line.slice(i, j));
-      i = j;
-      continue;
-    }
-    if (ch === "@") {
-      const m = line.slice(i).match(/^@[A-Za-z-]+/);
-      if (m) { pushTok(out, "tok-kw", m[0]); i += m[0].length; continue; }
-    }
-    if (ch === "-" && line[i + 1] === "-") {
-      const m = line.slice(i).match(/^--[A-Za-z0-9_-]+/);
-      if (m) { pushTok(out, "tok-var", m[0]); i += m[0].length; continue; }
-    }
-    if (ch === "#") {
-      const hex = line.slice(i).match(/^#[0-9a-fA-F]{3,8}\b/);
-      if (hex) { pushTok(out, "tok-num", hex[0]); i += hex[0].length; continue; }
-    }
-    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(line[i + 1] || ""))) {
-      const num = line.slice(i).match(/^(?:\d*\.\d+|\d+)(?:px|rem|em|vh|vw|%|ms|s|deg|fr)?/);
-      if (num) { pushTok(out, "tok-num", num[0]); i += num[0].length; continue; }
-    }
+    if (ch === "/" && line[i + 1] === "*") { i = scanBlockComment(line, i, i + 2, ctx, out); continue; }
+    if (ch === '"' || ch === "'") { const j = scanQuoted(line, i, ch); pushTok(out, "tok-str", line.slice(i, j)); i = j; continue; }
+    if (ch === "@" && (step = tryMatch(line, i, /^@[A-Za-z-]+/, "tok-kw", out))) { i += step; continue; }
+    if (ch === "-" && line[i + 1] === "-" && (step = tryMatch(line, i, /^--[A-Za-z0-9_-]+/, "tok-var", out))) { i += step; continue; }
+    if (ch === "#" && (step = tryMatch(line, i, /^#[0-9a-fA-F]{3,8}\b/, "tok-num", out))) { i += step; continue; }
+    if ((/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(line[i + 1] || ""))) && (step = tryMatch(line, i, /^(?:\d*\.\d+|\d+)(?:px|rem|em|vh|vw|%|ms|s|deg|fr)?/, "tok-num", out))) { i += step; continue; }
     if (/[A-Za-z_]/.test(ch)) {
-      const m = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_-]*/);
-      const w = m[0];
-      const after = i + w.length;
-      if (line[after] === ":") pushTok(out, "tok-prop", w);
-      else if (line[after] === "(") pushTok(out, "tok-fn", w);
-      else pushTok(out, "tok-type", w);
+      const w = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_-]*/)[0], after = i + w.length;
+      pushTok(out, line[after] === ":" ? "tok-prop" : line[after] === "(" ? "tok-fn" : "tok-type", w);
       i = after;
       continue;
     }
-    if (/[{}():;,>~+!.]/.test(ch)) { pushTok(out, "tok-op", ch); i += 1; continue; }
-    pushTok(out, "", ch);
+    pushTok(out, /[{}():;,>~+!.]/.test(ch) ? "tok-op" : "", ch);
     i += 1;
   }
   return out;

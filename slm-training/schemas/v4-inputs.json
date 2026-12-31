@@ -1,0 +1,1501 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "v4.0",
+  "normalization": {
+    "sources": [
+      "auto",
+      "production",
+      "v3",
+      "train",
+      "validation",
+      "blind",
+      "eval",
+      "canonical"
+    ],
+    "aliases": "equal-after-conversion-before-redaction-or-reject",
+    "canonical": "no-aliases",
+    "maxDepth": 32,
+    "missing": "omit",
+    "null": "only-if-declared",
+    "empty": "preserve-if-valid",
+    "ratioToPercent": {
+      "minimum": 0,
+      "maximum": 1,
+      "decimalShift": 2
+    },
+    "audience": {
+      "vibeBelow": 0.34,
+      "proDevFrom": 0.67,
+      "missingDepth": "omit-derived-mode"
+    },
+    "difficultySource": {
+      "external_tree": "numeric-only",
+      "absent": "null-or-missing"
+    },
+    "review": "keep-raw-and-compact-evidence-reject-contradictions-v1",
+    "redaction": "core-and-inline-credentials-v1",
+    "serialization": "utf8-json-sorted-keys-preserve-arrays"
+  },
+  "$defs": {
+    "member": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "api",
+            "cli",
+            "gui"
+          ]
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "disabled",
+            "newly_added",
+            "rate_limited",
+            "removed",
+            "online",
+            "offline",
+            "failed",
+            "error",
+            "unverified",
+            "ready",
+            "busy",
+            "idle",
+            "unknown",
+            "connected"
+          ]
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "active",
+            "disabled",
+            "newly_added",
+            "rate_limited",
+            "removed",
+            "online",
+            "offline",
+            "failed",
+            "error",
+            "unverified",
+            "ready",
+            "busy",
+            "idle",
+            "unknown",
+            "connected"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "newlyAdded": {
+          "type": "boolean"
+        },
+        "rateLimited": {
+          "type": "boolean"
+        },
+        "hiddenCard": {
+          "type": "boolean"
+        },
+        "supportsHighThinking": {
+          "type": "boolean"
+        },
+        "handshake": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "disabled",
+                "newly_added",
+                "rate_limited",
+                "removed",
+                "online",
+                "offline",
+                "failed",
+                "error",
+                "unverified",
+                "ready",
+                "busy",
+                "idle",
+                "unknown",
+                "connected"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": []
+        },
+        "billing": {
+          "type": "string",
+          "enum": [
+            "pay_per_token",
+            "subscription_ample",
+            "subscription_capped"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing"
+          ]
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "planning": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "coding": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "refactor": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "debugging": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "review": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "research": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "ui_design": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "writing": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "architecture": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "testing": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            }
+          },
+          "required": [],
+          "x-aliases": {
+            "ui": "ui_design"
+          }
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "priceIndex": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "costIndex": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "affinityScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "quotaAbundance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "quotaRemainPct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "quotaStatus": {
+          "type": "string",
+          "enum": [
+            "ample",
+            "tight",
+            "exhausted",
+            "normal"
+          ]
+        },
+        "quotaFeedback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ample",
+                "tight",
+                "exhausted",
+                "normal"
+              ]
+            },
+            "baseQuotaAbundance": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "recoverAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "\\S"
+            }
+          },
+          "required": []
+        },
+        "daysToExpiry": {
+          "type": "number",
+          "minimum": 0
+        },
+        "daysToReset": {
+          "type": "number",
+          "minimum": 0
+        },
+        "maxConcurrentTasks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "queueLoad": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "memberId"
+      ],
+      "x-aliases": {
+        "id": "memberId",
+        "kind": "channel",
+        "thinking": "thinkingLevel",
+        "planning": "capabilities.planning",
+        "coding": "capabilities.coding",
+        "refactor": "capabilities.refactor",
+        "debugging": "capabilities.debugging",
+        "review": "capabilities.review",
+        "research": "capabilities.research",
+        "ui_design": "capabilities.ui_design",
+        "writing": "capabilities.writing",
+        "architecture": "capabilities.architecture",
+        "testing": "capabilities.testing",
+        "ui": "capabilities.ui_design",
+        "quota": {
+          "to": "quotaRemainPct",
+          "convert": "ratioToPercent"
+        },
+        "remainingQuotaRatio": {
+          "to": "quotaRemainPct",
+          "convert": "ratioToPercent"
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "ready",
+            "blocked",
+            "running",
+            "waiting_user",
+            "disconnected",
+            "pending_review",
+            "verify_failed",
+            "merge_conflict",
+            "failed",
+            "done",
+            "cancelled"
+          ]
+        },
+        "goal": {
+          "type": "string"
+        },
+        "constraint": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "direction": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing",
+            null
+          ]
+        },
+        "difficulty": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0.1,
+          "maximum": 1,
+          "multipleOf": 0.01
+        },
+        "difficultySource": {
+          "type": "string",
+          "enum": [
+            "external_tree",
+            "absent"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "previousMemberId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "hasUnmergedBranch": {
+          "type": "boolean"
+        },
+        "branchHasCommit": {
+          "type": "boolean"
+        },
+        "commitHash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "x-aliases": {
+        "taskId": "id",
+        "taskDifficulty": "difficulty",
+        "taskDirection": "direction"
+      }
+    },
+    "weights": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quality": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "quota": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "habit": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [],
+      "minProperties": 1
+    },
+    "precheck": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "pending",
+            "running",
+            "passed",
+            "failed",
+            "skipped",
+            "cancelled"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secrets": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "idle",
+                    "pending",
+                    "running",
+                    "passed",
+                    "failed",
+                    "skipped",
+                    "cancelled"
+                  ]
+                }
+              },
+              "required": []
+            },
+            "scope": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "idle",
+                    "pending",
+                    "running",
+                    "passed",
+                    "failed",
+                    "skipped",
+                    "cancelled"
+                  ]
+                },
+                "scopeBlocked": {
+                  "type": "boolean"
+                },
+                "outOfScopeFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "forbiddenHits": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                }
+              },
+              "required": []
+            },
+            "verify": {
+              "$ref": "#/$defs/verification"
+            }
+          },
+          "required": []
+        }
+      },
+      "required": []
+    },
+    "verification": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "pending",
+            "running",
+            "passed",
+            "failed",
+            "skipped",
+            "cancelled"
+          ]
+        },
+        "totalCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "passedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "failedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "allPassed": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "exitCode": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "timedOut": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        }
+      },
+      "required": []
+    },
+    "conflictDetails": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "transactionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "targetWorktreeNote": {
+          "type": "string"
+        },
+        "snippetNote": {
+          "type": "string"
+        },
+        "conflictExcerpt": {
+          "type": "string"
+        },
+        "conflictFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "redacted": {
+                "type": "boolean"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "binary": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "x-stringField": "path"
+          }
+        }
+      },
+      "required": [
+        "conflictFiles"
+      ],
+      "x-aliases": {
+        "files": "conflictFiles",
+        "conflicts": "conflictFiles"
+      }
+    }
+  },
+  "contracts": {
+    "v2.dispatch_compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "W_user": {
+          "$ref": "#/$defs/weights"
+        },
+        "now": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "task": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing"
+          ]
+        },
+        "complexity": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0.1,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "task",
+        "members"
+      ],
+      "x-project": {
+        "profile": [
+          "technicalDepth",
+          "W_user"
+        ]
+      }
+    },
+    "v2.dock_router": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "request": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "project": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "dirtyFiles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "readyTasks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "task": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "title": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "ready",
+                "blocked",
+                "running",
+                "waiting_user",
+                "disconnected",
+                "pending_review",
+                "verify_failed",
+                "merge_conflict",
+                "failed",
+                "done",
+                "cancelled"
+              ]
+            },
+            "goal": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "required": [],
+          "x-aliases": {
+            "taskId": "id"
+          },
+          "minProperties": 1,
+          "x-stringField": "title"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "x-aliases": {
+        "input": "request",
+        "userRequest": "request",
+        "projectName": "project"
+      }
+    },
+    "v2.handoff_digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceChannel": {
+          "type": "string",
+          "enum": [
+            "api",
+            "cli",
+            "gui"
+          ]
+        },
+        "targetChannel": {
+          "type": "string",
+          "enum": [
+            "api",
+            "cli",
+            "gui"
+          ]
+        },
+        "rawUpstream": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "state": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "decision": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "verifyCommands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "verificationExpectation": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "sourceChannel",
+        "targetChannel",
+        "rawUpstream"
+      ],
+      "x-aliases": {
+        "rawDiscussion": "rawUpstream",
+        "upstreamSummary": "rawUpstream",
+        "restrictions": "constraints",
+        "verify": {
+          "to": "verifyCommands",
+          "convert": "singleCommand"
+        },
+        "expected": {
+          "to": "verificationExpectation",
+          "sources": [
+            "v3",
+            "train",
+            "validation"
+          ],
+          "requires": [
+            "verify",
+            "upstreamSummary"
+          ]
+        }
+      }
+    },
+    "v2.channel_recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "failedMember": {
+          "$ref": "#/$defs/member",
+          "x-stringField": "memberId"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "faultCategory": {
+          "type": "string",
+          "enum": [
+            "cli_auth_missing",
+            "gui_permission_or_lock",
+            "api_rate_limit",
+            "thrashing_fuse",
+            "worktree_conflict",
+            "timeout"
+          ]
+        },
+        "error": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "constraint": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "task": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "title": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "ready",
+                "blocked",
+                "running",
+                "waiting_user",
+                "disconnected",
+                "pending_review",
+                "verify_failed",
+                "merge_conflict",
+                "failed",
+                "done",
+                "cancelled"
+              ]
+            },
+            "goal": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "required": [],
+          "x-aliases": {
+            "taskId": "id"
+          },
+          "minProperties": 1,
+          "x-stringField": "title"
+        },
+        "fuse": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "returns": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": []
+        },
+        "code": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "statusCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "httpStatus": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "delivery": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "needsAccessibility": {
+          "type": "boolean"
+        },
+        "now": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "failedMember"
+      ],
+      "x-aliases": {
+        "availableAlternatives": "members",
+        "fault": "faultCategory",
+        "failedMemberId": "failedMember"
+      },
+      "anyOf": [
+        {
+          "required": [
+            "error"
+          ]
+        },
+        {
+          "required": [
+            "faultCategory"
+          ]
+        }
+      ]
+    },
+    "v2.review_adaptive": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "changedFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "diffStats": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "added": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "removed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": []
+        },
+        "topFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "cost": {
+          "type": "string"
+        },
+        "verifyCommands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "verifyCommandsCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastVerify": {
+          "$ref": "#/$defs/verification"
+        },
+        "verifyOutput": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "precheck": {
+          "$ref": "#/$defs/precheck"
+        },
+        "scopeBlocked": {
+          "type": "boolean"
+        },
+        "scopeGuard": {
+          "type": "string",
+          "pattern": "^(?:pass|fail(?:\\([0-9]+ outOfScope\\))?)$"
+        },
+        "secretScan": {
+          "type": "string",
+          "pattern": "^(?:pass|running|idle|fail(?:\\([0-9]+ redacted\\))?)$"
+        },
+        "outOfScopeFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "forbiddenHits": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      },
+      "required": [
+        "changedFiles"
+      ],
+      "x-aliases": {
+        "task": "title",
+        "precheckStatus": "precheck.status",
+        "autoprobe": "precheck",
+        "totalAdded": "diffStats.added",
+        "totalDeleted": "diffStats.removed",
+        "changedCount": "diffStats.files"
+      }
+    },
+    "v2.pool_rebalance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "W_user": {
+          "$ref": "#/$defs/weights"
+        },
+        "now": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "triggerEvent": {
+          "type": "string",
+          "enum": [
+            "member_removed",
+            "member_added",
+            "quota_expiring",
+            "quota_scarce",
+            "composite_rebalance",
+            "unmerged_branch_backlog"
+          ]
+        },
+        "addedMembers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "removedMembers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "pendingTasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/task"
+          }
+        }
+      },
+      "required": [
+        "triggerEvent",
+        "members",
+        "pendingTasks"
+      ],
+      "x-aliases": {
+        "event": "triggerEvent",
+        "tasks": "pendingTasks"
+      },
+      "x-project": {
+        "profile": [
+          "technicalDepth",
+          "W_user"
+        ]
+      }
+    },
+    "v2.node_dispatch_recommend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "W_user": {
+          "$ref": "#/$defs/weights"
+        },
+        "now": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "task": {
+          "$ref": "#/$defs/task"
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing"
+          ]
+        }
+      },
+      "required": [
+        "task",
+        "members"
+      ],
+      "x-aliases": {
+        "taskId": "task.id",
+        "id": "task.id",
+        "taskDifficulty": "task.difficulty",
+        "difficulty": "task.difficulty",
+        "taskDirection": "task.direction",
+        "direction": "task.direction",
+        "difficultySource": "task.difficultySource"
+      },
+      "x-project": {
+        "profile": [
+          "technicalDepth",
+          "W_user"
+        ]
+      }
+    },
+    "v2.merge_conflict_resolve": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "technicalDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "type": "string",
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "task": {
+          "$ref": "#/$defs/task"
+        },
+        "conflictDetails": {
+          "$ref": "#/$defs/conflictDetails"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        }
+      },
+      "required": [
+        "task",
+        "conflictDetails"
+      ],
+      "x-aliases": {
+        "taskId": "task.id",
+        "transactionId": "conflictDetails.transactionId",
+        "conflictFiles": "conflictDetails.conflictFiles",
+        "conflictExcerpt": "conflictDetails.conflictExcerpt"
+      }
+    }
+  }
+}

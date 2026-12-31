@@ -19,6 +19,7 @@ try {
     o.registerProject({ id, name: id, rootPath });
     o.createTask(id, { id: id + "-task", title: id, goal: "检查布局" });
   }
+  o.updateUiLayout({ workspaceProfileOnboarded: true, onboardingTour: { dismissed: true } });
   const { port } = await app.start();
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -59,6 +60,49 @@ try {
   assert.match(await details.innerText(), /检查布局/);
   await page.click(".detail-toggle");
   await expectEmpty();
+
+  // WKWebView may deliver mouseup without pointerup, then mouse events only.
+  for (const mode of ["normal", "missing-up", "mouse-only"]) {
+    await page.evaluate(mode => {
+      window.gestureTest?.abort();
+      window.gestureTest = new AbortController();
+      const events = mode === "normal" ? [] : mode === "missing-up" ? ["pointerup"] :
+        ["pointerdown", "pointermove", "pointerup"];
+      for (const type of events) {
+        window.addEventListener(type, e => e.stopImmediatePropagation(),
+          { capture: true, signal: window.gestureTest.signal });
+      }
+    }, mode);
+    await page.focus("#project-select");
+    await row.click({ delay: 580 });
+    await page.waitForSelector(".task-ai-popover");
+    assert.equal(await page.locator(".task-ai-popover").count(), 1, mode);
+    await page.keyboard.press("Escape");
+    await expectEmpty();
+    await drag("open");
+    await details.waitFor();
+    await page.click(".detail-toggle");
+    await expectEmpty();
+
+    const origin = await row.elementHandle();
+    await row.dblclick();
+    assert.ok(await origin.evaluate(el => el.isConnected), mode);
+    await page.waitForSelector(".drag-ghost");
+    assert.equal(await page.locator(".drag-ghost").count(), 1, mode);
+    await board.hover();
+    await page.waitForSelector("#worker-board-viewport.is-drop-target");
+    await page.mouse.down();
+    await page.mouse.up();
+    await details.waitFor();
+    assert.equal(await page.locator(".drag-ghost, .is-drop-target").count(), 0, mode);
+    await page.click(".detail-toggle");
+    await row.dblclick();
+    await page.waitForSelector(".drag-ghost");
+    await page.keyboard.press("Escape");
+    await expectEmpty();
+    assert.equal(await page.locator(".drag-ghost, .is-drop-target, .is-longpressing").count(), 0, mode);
+  }
+  await page.evaluate(() => window.gestureTest.abort());
 
   await row.press("Enter");
   await details.waitFor();

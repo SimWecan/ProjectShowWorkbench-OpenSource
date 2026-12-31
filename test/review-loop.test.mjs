@@ -317,10 +317,19 @@ test("HTTP E2E P4.3 merge conflict returns structured conflictFiles and transiti
     });
     assert.equal(mergeRes.status, 409);
     const mergeErr = await mergeRes.json();
-    assert.equal(mergeErr.code, "MERGE_CONFLICT");
+    assert.equal(mergeErr.code, "CONTENT_CONFLICT");
     assert.equal(mergeErr.conflict, true);
     assert.deepEqual(mergeErr.conflictFiles, ["src/index.js"]);
     assert.ok(mergeErr.suggestion);
+    assert.equal(mergeErr.conflictProposal.conflictSeverity, "low");
+    assert.equal(mergeErr.conflictProposal.conflictFiles[0].path, "src/index.js");
+    const retriage = await (await fetch(base + "/api/secretary/merge-conflict-triage", {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ taskId, transactionId: mergeErr.transactionId, conflictFiles: mergeErr.conflictFiles }),
+    })).json();
+    assert.equal(retriage.engine, "local_rules");
+    assert.deepEqual(retriage.proposal, mergeErr.conflictProposal);
+    assert.deepEqual(retriage.proposal, retriage.plan);
 
     // 冲突状态下也支持直接打回返工并退回 running
     const rejFromConflict = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/reject`, {

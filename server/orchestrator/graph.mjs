@@ -153,6 +153,14 @@ export function unlockSatisfiedTasks(tasks) {
   return unlocked;
 }
 
+/** 直接下游按任务树原顺序返回，不展开传递依赖，也不将父子关系视为依赖。 */
+export function listDirectDependents(tasks = [], taskId = "") {
+  const source = tasks.find(task => task?.id === taskId);
+  if (!source) return [];
+  return tasks.filter(task => task && task.id !== taskId && task.projectId === source.projectId &&
+    Array.isArray(task.dependsOn) && task.dependsOn.includes(taskId));
+}
+
 const DOMINO_ELIGIBLE_STATUSES = new Set(["draft", "ready", "blocked"]);
 
 /**

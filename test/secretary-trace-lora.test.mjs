@@ -28,7 +28,8 @@ function acceptedTrace(turnId, n = 0, score = 1) {
     skillId: "skill.project_dispatch",
     intent: "dispatch",
     instruction: `请为第 ${n} 个任务生成只读派工计划`,
-    structuredOutput: { intent: "dispatch", taskId: `task-${n}`, steps: [] },
+    structuredOutput: { schemaVersion: "v2.dock_router", route: "status_or_advice",
+      audienceMode: "hybrid", reply: `task-${n}`, requiresConfirmation: false },
     outcome: "accepted",
     qualityScore: score,
   };
@@ -115,7 +116,7 @@ test("训练集过滤低质量与未采纳样本，并为对比集保留 rejecte
   const traces = [
     acceptedTrace("chosen", 1, 0.96),
     acceptedTrace("low", 2, 0.2),
-    { ...acceptedTrace("rejected", 3, 0.1), outcome: "rejected" },
+    { ...acceptedTrace("rejected", 3, 0.1), instruction: acceptedTrace("chosen", 1).instruction, outcome: "rejected" },
     { ...acceptedTrace("unreviewed", 4, 1), outcome: "" },
   ];
   const result = buildLoraDataset(traces, { minScore: 0.8, validationRatio: 0 });
@@ -214,4 +215,75 @@ test("本地训练脚本与文档覆盖 MLX、llama.cpp 和三项离线指标", 
   assert.match(docs, /中文指令遵循率/);
   assert.match(docs, /越界误报率/);
   assert.match(docs, /Qwen3-1\.7B/);
+});
+
+test("T8 零成本不清空配对预览，minimal、账本与事件中不含正文", t => {
+  const dir = tempDir(t), events = [];
+  const trace = createSecretaryTrace({ dataDir: dir, onEvent: (_, event) => events.push(event),
+    tokenLedger: { recordUsage: record => events.push(record) } });
+  const sample = acceptedTrace("paired");
+  const usage = trace.recordTurnUsage({
+    turnId: sample.turnId, isLocalZeroCost: true, promptPreview: "本地请求 test@example.com",
+    replyPreview: JSON.stringify(sample.structuredOutput),
+  }).trace;
+  assert.equal(usage.promptPreview, "本地请求 [REDACTED]");
+  assert.deepEqual(JSON.parse(usage.replyPreview), sample.structuredOutput);
+  assert.deepEqual(usage.structuredOutput, sample.structuredOutput);
+  const minimal = { collectionLevel: "minimal", isLocalZeroCost: true, instruction: "私有指令",
+    structuredOutput: { ...sample.structuredOutput, reply: "私有回复" }, metadata: { text: "私有上下文" } };
+  trace.recordInteraction(minimal);
+  trace.recordTurnUsage(minimal);
+  trace.recordInteraction({ instruction: JSON.stringify({ credentials: "私有字段" }),
+    structuredOutput: { token: "私有数据" } });
+  assert.doesNotMatch(JSON.stringify(events), /本地请求|task-0|私有/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "secretary-traces.ndjson"), "utf8"), /私有|test@example/);
+});
+
+test("T8 种子契约可导出，未知版本、额外字段、嵌套越界和无确认标记均被拦截", () => {
+  const seeds = JSON.parse(fs.readFileSync(path.join(ROOT, "test/fixtures/counterfactual-outputs.json"), "utf8"));
+  const byName = Object.fromEntries(seeds.map(obj => [obj.schemaVersion, obj]));
+  assert.equal(Object.keys(byName).length, 8);
+  const pair = byName["v2.dispatch_compare"], recovery = byName["v2.channel_recovery"];
+  const bad = [null, "普通回答", { intent: "dispatch" }, { ...pair, schemaVersion: "v3.dispatch_compare" },
+    { ...pair, primary: { ...pair.primary, extra: true } }, { ...pair, alternative: pair.primary },
+    { ...pair, estimatedComplexity: 0 }, { ...pair, needsUserConfirmation: false },
+    { ...recovery, options: recovery.options.slice(0, 1) },
+    { ...recovery, faultCategory: "unknown" }, { ...recovery, rootCauseSummary: "字".repeat(181) },
+    { ...byName["v2.dock_router"], requiresConfirmation: "false" },
+    { ...byName["v2.review_adaptive"], points: [] }, { ...byName["v2.handoff_digest"], goal: null }];
+  const rows = [...seeds, ...bad].map((structuredOutput, i) => ({ ...acceptedTrace("v2-" + i, i), structuredOutput }));
+  const result = buildLoraDataset(rows, { validationRatio: 0 });
+  assert.equal(result.train.length, seeds.length);
+  assert.equal(result.report.filtered.invalidContract, bad.length);
+  for (const row of result.train) assert.equal(JSON.parse(row.messages.at(-1).content).schemaVersion, row.metadata.contract);
+});
+
+test("T8 同轮多交互按工程和交互编号反馈，旧反馈不误采纳同轮建议，重复用量不入集", () => {
+  const base = { ...acceptedTrace("shared"), projectId: "p", taskId: "t", runId: "r", outcome: "", id: "i" };
+  const fb = { type: "secretary.feedback", turnId: base.turnId, projectId: "p", outcome: "accepted" };
+  const rows = [base, { ...base, id: "b", instruction: "第二个建议" },
+    { ...base, projectId: "other", instruction: "另一个工程" },
+    { ...base, type: "secretary.usage", outcome: "accepted" }, fb,
+    { ...fb, interactionId: "b", runId: "old" }, { ...fb, interactionId: "i", taskId: "other" }];
+  assert.equal(buildLoraDataset(rows).train.length, 0);
+  const result = buildLoraDataset([...rows, { ...fb, interactionId: "i", runId: "r", taskId: "t" }]);
+  assert.deepEqual(result.train.map(s => s.messages[1].content), [base.instruction]);
+  assert.equal(result.report.filtered.supersededUsage, 1);
+});
+
+test("T8 完整版独立执行导出，ORPO 只配对相同问题，Lite 不带训练工具", async t => {
+  const { buildReleaseBundle, RELEASE_EDITIONS } = await import("../scripts/package-release.mjs");
+  const dir = tempDir(t), input = path.join(dir, "source.ndjson");
+  const { stageDir } = buildReleaseBundle({ outDir: dir, edition: "full", includeModel: false });
+  assert.ok(!RELEASE_EDITIONS.lite.includePaths.includes("scripts/export-lora-dataset.mjs"));
+  const good = acceptedTrace("chosen", 1);
+  const bad = { ...acceptedTrace("rejected", 2), outcome: "cancelled" };
+  fs.writeFileSync(input, [good, bad, { ...bad, instruction: good.instruction }].map(row => JSON.stringify(row)).join("\n"));
+  const run = spawnSync(process.execPath, ["scripts/export-lora-dataset.mjs", "--input", input, "--out-dir", dir],
+    { cwd: stageDir, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const pair = JSON.parse(fs.readFileSync(path.join(dir, "orpo.jsonl"), "utf8"));
+  assert.ok(pair.prompt.includes(good.instruction));
+  assert.deepEqual(JSON.parse(pair.chosen), good.structuredOutput);
+  assert.deepEqual(JSON.parse(pair.rejected), bad.structuredOutput);
 });

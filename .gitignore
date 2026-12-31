@@ -22,3 +22,7 @@ project-tree.html
 *-progress-tree.html
 .vscode/
 .idea/
+.projectshow/
+slm-training/environments/
+slm-training/live-*/
+slm-training/reports/

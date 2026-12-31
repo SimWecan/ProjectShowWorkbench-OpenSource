@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { activeRun, lockRunMode, transitionDispatch } from "../orchestrator/state-machine.mjs";
 import { scrubSecrets } from "../core/protocol.mjs";
 
 export function awaitingGuiReply(delivery) {
@@ -20,10 +21,10 @@ export async function waitForGuiResult(read, signal, { interval = 2500, attempts
   return null;
 }
 
-// 同一个 worktree 可反复派工。每次只保留最新一轮的状态，正文留在消息和审批单中。
+// 同一个 worktree 可反复派工。supervision 跟踪当前轮次，run.dispatches 保留各轮状态。
 export function createTaskSupervisor({
   prepareDispatch, deliver, getTask, transitionTask, advanceTaskToPendingReview,
-  approveTaskCompletion, getApprovalPolicy, interactionBroker, onEvent, persist,
+  interactionBroker, onEvent, persist, onDispatch,
 }) {
   function update(task, phase, fields = {}) {
     task.supervision = {
@@ -34,11 +35,29 @@ export function createTaskSupervisor({
     });
   }
 
+  function move(run, attemptId, status, reason) {
+    const dispatch = run?.dispatches?.at(-1);
+    if (!dispatch || !["queued", "active"].includes(dispatch.status)) return;
+    const result = transitionDispatch(dispatch, status, { attemptId, reason });
+    if (result.ok && !result.deduped) onDispatch?.(run, dispatch);
+  }
+
   function start(task, run, memberName, managed = false) {
-    task.supervision = { attemptId: randomUUID(), runId: run.id, memberName, managed,
-      startedAt: new Date().toISOString() };
+    lockRunMode(run);
+    interactionBroker?.invalidateDelivery(task.id);
+    const previous = task.runs?.find(r => r.id === task.supervision?.runId);
+    move(previous, task.supervision?.attemptId, "aborted", "superseded");
     delete run.stoppedAt;
     delete run.stopReason;
+    run.dispatches ??= [];
+    const attemptId = randomUUID();
+    const startedAt = new Date().toISOString();
+    task.supervision = { attemptId, runId: run.id, memberName, managed, startedAt };
+    const dispatch = { projectId: task.projectId, taskId: task.id, runId: run.id,
+      attemptId, clientId: run.clientId, mode: run.mode, status: "queued", createdAt: startedAt };
+    run.dispatches.push(dispatch);
+    onDispatch?.(run, dispatch);
+    move(run, attemptId, "active");
     update(task, "monitoring");
   }
 
@@ -46,6 +65,11 @@ export function createTaskSupervisor({
     if (from === "pending_review") interactionBroker.invalidateDelivery(task.id);
     const current = task.supervision;
     if (!current || current.runId !== task.activeRunId) return;
+    const dispatchStatus = {
+      ready: "aborted", cancelled: "aborted", disconnected: "lost",
+      pending_review: "settled", failed: "settled", verify_failed: "settled", done: "settled",
+    }[task.status];
+    if (dispatchStatus) move(activeRun(task), current.attemptId, dispatchStatus, task.status);
     const phase = {
       ready: "stopped", cancelled: "cancelled", failed: "failed", done: "done",
       pending_review: "review", verify_failed: "verify_failed", merge_conflict: "merge_conflict",
@@ -58,11 +82,23 @@ export function createTaskSupervisor({
     });
   }
 
-  function dispatch(taskId, options = {}) {
+  function dispatch(taskId, options = {}, acknowledge) {
     const { accepted, member } = prepareDispatch(taskId, options);
+    // Preparation has saved the run or queue entry. Send the receipt before
+    // the executor's synchronous setup, even when it must recheck Git HEAD.
+    try {
+      acknowledge?.(accepted);
+    } finally {
+      // A disconnected HTTP client must not strand an accepted run.
+      if (!accepted.queued) startDelivery(accepted, member, options);
+    }
+    return accepted;
+  }
+
+  function startDelivery(accepted, member, options) {
     const { task, run } = accepted;
     const { attemptId } = task.supervision;
-    deliver(task, member, run, { mode: options.mode, attemptId }).catch(err => {
+    deliver(task, member, run, { mode: options.mode === "discuss" ? "discuss" : "develop", attemptId }).catch(err => {
       if (!isCurrent(task, attemptId)) return;
       const error = scrubSecrets(String(err?.message || err)).slice(0, 300);
       if (task.status === "running") transitionTask(task.id, "failed", { runId: run.id });
@@ -71,7 +107,6 @@ export function createTaskSupervisor({
       persist({ type: "task.delivery_failed", ...event });
       onEvent?.("task.delivery_failed", event);
     });
-    return accepted;
   }
 
   function isCurrent(task, attemptId) {
@@ -79,31 +114,44 @@ export function createTaskSupervisor({
       task.supervision.runId === task.activeRunId;
   }
 
-  // 派工与对话回传走同一审批策略，直接信任也必须通过状态机和验收门禁。
+  // 直接信任只适用于执行权限，不能代替成果验收。
   function feedback(task, reply, memberName) {
     const summary = scrubSecrets(String(reply)).trim().slice(0, 1200);
-    const policy = getApprovalPolicy();
-    if (policy === "direct_trust") {
-      const result = approveTaskCompletion(task.id, { approvedBy: policy, summary });
-      return { policy, completed: true, taskId: task.id, status: result.task.status,
-        autoCompletedParents: result.autoCompletedParents || [] };
-    }
     advanceTaskToPendingReview(task);
     if (task.status !== "pending_review") throw new Error("任务当前无法进入待验收状态");
     interactionBroker.invalidateDelivery(task.id);
-    const { record } = interactionBroker.createRequest({
+    const record = requestReview(task, memberName, summary);
+    if (task.supervision) update(task, "review", {
+      requestId: record.requestId, memberName, reviewExpiresAt: record.expiresAt,
+    });
+    return { policy: "require_approval", completed: false, taskId: task.id, status: task.status,
+      requestId: record.requestId, approvalRequestId: record.requestId };
+  }
+
+  function requestReview(task, memberName, summary, requestId, timeoutMs = 30 * 60_000) {
+    return interactionBroker.createRequest({
+      requestId,
       kind: "delivery_approval", channelMode: "notify_only",
       projectId: task.projectId, taskId: task.id, runId: task.activeRunId,
       clientId: memberName || "AI", risk: "low",
       title: "验收 AI 工作成果：" + task.title,
-      detail: summary, timeoutMs: 30 * 60_000,
-    });
-    if (task.supervision) update(task, "review", { requestId: record.requestId, memberName });
-    return { policy, completed: false, taskId: task.id, status: task.status,
-      requestId: record.requestId, approvalRequestId: record.requestId };
+      detail: summary, timeoutMs,
+    }).record;
   }
 
-  function finish(task, result, memberName) {
+  // The broker is in-memory. Preserve the original decision ID and deadline
+  // across restarts, without calling feedback or applying direct-trust again.
+  function restoreReview(task) {
+    const { requestId, memberName } = task.supervision;
+    const deadline = Date.parse(task.supervision.reviewExpiresAt) || Date.parse(task.evidence?.verifiedAt) + 30 * 60_000;
+    const left = deadline - Date.now();
+    if (requestId && left >= 1000) requestReview(task, memberName, task.evidence?.summary || task.title, requestId, left);
+  }
+
+  function finish(task, result, memberName, attemptId = result.attemptId) {
+    if (attemptId !== undefined && !isCurrent(task, attemptId)) return null;
+    const latest = activeRun(task)?.dispatches?.at(-1);
+    if (latest && (latest.status !== "active" || latest.attemptId !== task.supervision?.attemptId)) return null;
     if (!["running", "waiting_user", "disconnected"].includes(task.status)) return null;
     if (!result.ok || (!awaitingGuiReply(result.delivery) && !String(result.reply || "").trim())) {
       transitionTask(task.id, "failed", { runId: task.activeRunId });
@@ -113,8 +161,13 @@ export function createTaskSupervisor({
       update(task, result.delivery === "ax_pasted_only" ? "awaiting_send" : "awaiting_reply");
       return null;
     }
+    move(activeRun(task), task.supervision?.attemptId, "settled", "reply");
+    if (task.supervision?.git) {
+      update(task, "awaiting_commit");
+      return null;
+    }
     return feedback(task, result.reply, memberName);
   }
 
-  return { dispatch, start, isCurrent, onTransition, feedback, finish };
+  return { dispatch, start, isCurrent, onTransition, feedback, finish, restoreReview };
 }

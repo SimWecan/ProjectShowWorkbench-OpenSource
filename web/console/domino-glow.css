@@ -1,36 +1,85 @@
-/* web/console/domino-glow.css — P6.4 依赖解锁「多米诺光晕」与下游一键派发建议条样式 */
+/* web/console/domino-glow.css — T107 任务树节点折叠微交互、多米诺解锁合成层光晕与下游派发建议条 */
 
+/* 任务树节点稳定性与展开/收起微交互（Emil Kowalski: 高频列表克制微动效 + 防数字抖动） */
+.task-row {
+  contain: layout style;
+  transition: background-color var(--ps-dur-fast, 140ms) ease, border-color var(--ps-dur-fast, 140ms) ease, transform var(--ps-dur-fast, 140ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.task-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.task-row:active {
+  transform: scale(0.992);
+}
+
+.task-tree-chevron {
+  cursor: default;
+  transform-origin: center;
+  transition: transform var(--ps-dur-fast, 140ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1)), background-color var(--ps-dur-fast, 140ms) ease, color var(--ps-dur-fast, 140ms) ease;
+}
+
+.task-tree-chevron:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.task-tree-chevron:active {
+  transform: scale(0.92);
+}
+
+.task-leaf-summary,
+.task-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-tree-chevron:hover {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+}
+
+/* 依赖解锁多米诺提示：收敛为语义 Token + <=820ms 一次性合成层过渡，告别 3.2s 硬编码薄荷绿重绘 */
 @keyframes psDominoGlow {
   0% {
-    box-shadow: 0 0 0 0 rgba(110, 231, 192, .72), inset 0 0 0 1px rgba(110, 231, 192, .85);
-    background: rgba(110, 231, 192, .16);
-    transform: translateX(0);
+    opacity: 0.72;
+    transform: translate3d(-2px, 0, 0);
+    background-color: var(--ps-ok-soft);
   }
-  24% {
-    box-shadow: 0 0 0 4px rgba(110, 231, 192, .26), 0 0 18px rgba(110, 231, 192, .34), inset 0 0 0 1px rgba(110, 231, 192, .9);
-    background: rgba(110, 231, 192, .2);
-    transform: translateX(3px);
-  }
-  65% {
-    box-shadow: 0 0 0 2px rgba(110, 231, 192, .12), 0 0 10px rgba(110, 231, 192, .18), inset 0 0 0 1px rgba(110, 231, 192, .5);
-    background: rgba(110, 231, 192, .08);
-    transform: translateX(0);
+  32% {
+    opacity: 1;
+    transform: translate3d(2px, 0, 0);
+    background-color: color-mix(in srgb, var(--status-success), transparent 78%);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(110, 231, 192, 0), inset 0 0 0 1px rgba(110, 231, 192, 0);
-    background: transparent;
-    transform: translateX(0);
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    background-color: transparent;
+  }
+}
+
+@keyframes psDominoCardIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 .task-row.is-domino-unlocked {
   position: relative;
-  border-color: rgba(110, 231, 192, .72);
-  animation: psDominoGlow 3.2s cubic-bezier(.22, .61, .36, 1) var(--domino-delay, 0ms) 1 both;
+  border-color: var(--ps-ok-border);
+  animation: psDominoGlow 780ms var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) var(--domino-delay, 0ms) 1 both;
 }
 
 .task-row.is-domino-unlocked .task-check {
-  color: var(--status-success, #6ee7c0);
+  color: var(--status-success);
 }
 
 /* 智能助手指令窗内的多米诺解锁建议条 */
@@ -46,14 +95,16 @@
 }
 
 .domino-suggest-card {
-  border: 1px solid rgba(110, 231, 192, .45);
-  background: rgba(110, 231, 192, .08);
-  border-radius: 9px;
+  contain: layout style;
+  border: 1px solid var(--ps-ok-border);
+  background: var(--ps-ok-soft);
+  border-radius: var(--radius-control, 9px);
   padding: 7px 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   font-size: 11.5px;
+  animation: psDominoCardIn var(--ps-dur-normal, 200ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .domino-suggest-head {
@@ -78,12 +129,14 @@
   gap: 5px;
   max-height: 150px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 
 .domino-suggest-item {
   border: 1px solid var(--line);
-  background: var(--surface, rgba(255, 255, 255, .03));
-  border-radius: 7px;
+  background: var(--surface);
+  border-radius: var(--radius-control, 7px);
   padding: 5px 7px;
   display: flex;
   flex-direction: column;
@@ -95,6 +148,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 
 .domino-suggest-name {
@@ -127,15 +181,37 @@
 
 .domino-suggest-err {
   font-size: 10.5px;
-  color: var(--status-error, #ff8e99);
+  color: var(--status-error);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .task-row,
+  .task-tree-chevron,
+  .domino-suggest-card {
+    animation: none;
+    transition: none;
+    transform: none;
+  }
   .task-row.is-domino-unlocked {
     animation: none !important;
     transition: none !important;
     transform: none !important;
-    background: rgba(110, 231, 192, .14);
-    border-color: rgba(110, 231, 192, .8);
+    background: var(--ps-ok-soft);
+    border-color: var(--ps-ok-border);
   }
+}
+
+/* 高度由字号决定，整棵树只用一个占位层。 */
+.task-window {
+  --pitch: max(34px, var(--font-tasks) * 1.6 + 14px);
+  font-size: var(--font-tasks);
+  flex: none;
+  position: relative;
+  height: calc(var(--count) * var(--pitch));
+  overflow-anchor: none;
+}
+.task-window > .task-row {
+  position: absolute;
+  top: calc(var(--index) * var(--pitch));
+  height: calc(var(--pitch) - 2px);
 }

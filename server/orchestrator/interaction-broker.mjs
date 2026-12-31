@@ -96,8 +96,8 @@ export function createInteractionBroker({ onEvent, onAudit, getApprovalPolicy } 
   async function waitForDecision(input) {
     const kind = VALID_KINDS.has(input?.kind) ? input.kind : "clarification";
     const policy = typeof getApprovalPolicy === "function" ? getApprovalPolicy() : "require_approval";
-    // 直接信任模式：对于权限审批与成果验收请求，直接自动放行并记录审计，不阻塞用户
-    if (policy === "direct_trust" && (kind === "permission" || kind === "delivery_approval")) {
+    // 直接信任模式（持续生效）：所有执行权限请求自动持续放行并记录审计，不阻塞用户
+    if (policy === "direct_trust" && kind === "permission") {
       const requestId = input.requestId || `req_${crypto.randomBytes(5).toString("hex")}`;
       const existing = history.get(requestId);
       if (existing) {
@@ -111,7 +111,7 @@ export function createInteractionBroker({ onEvent, onAudit, getApprovalPolicy } 
       }
       const nowIso = new Date().toISOString();
       const decision = {
-        action: kind === "delivery_approval" ? "approve" : "allow_once",
+        action: "allow_worktree_pattern",
         selectedOption: null,
         replyText: "",
         decidedBy: "direct_trust",
@@ -182,6 +182,10 @@ export function createInteractionBroker({ onEvent, onAudit, getApprovalPolicy } 
       return { ok: false, statusCode: 404, error: `交互请求不存在: ${requestId}` };
     }
 
+    if (entry.record.kind === "delivery_approval" &&
+        (decisionPayload.autoApproved || (decisionPayload.decidedBy && decisionPayload.decidedBy !== "user"))) {
+      return { ok: false, statusCode: 403, error: "成果须由用户审批" };
+    }
     clearTimeout(entry.timer);
     active.delete(requestId);
 
@@ -225,13 +229,13 @@ export function createInteractionBroker({ onEvent, onAudit, getApprovalPolicy } 
     return { ok: true, statusCode: 200, record: entry.record };
   }
 
-  /** 切换为“直接信任”模式时，自动放行当前挂起的权限/成果审批卡片 */
-  function autoApprovePendingByPolicy({ kinds = ["permission", "delivery_approval"] } = {}) {
+  /** 直接信任模式下持续放行挂起的执行权限请求（成果合并由验证+合并门禁接管）。 */
+  function autoApprovePendingByPolicy({ kinds = ["permission"] } = {}) {
     const kindSet = new Set(kinds);
     const resolvedRecords = [];
     for (const [reqId, entry] of [...active.entries()]) {
-      if (!kindSet.has(entry.record.kind)) continue;
-      const action = entry.record.kind === "delivery_approval" ? "approve" : "allow_once";
+      if (entry.record.kind !== "permission" || !kindSet.has(entry.record.kind)) continue;
+      const action = "allow_worktree_pattern";
       const r = resolve(reqId, { action, decidedBy: "direct_trust", autoApproved: true });
       if (r.ok && r.record) resolvedRecords.push(r.record);
     }

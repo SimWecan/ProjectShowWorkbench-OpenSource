@@ -86,6 +86,70 @@ test("review-panel pure helpers classify unified diff lines, cost strip, and rev
   assert.equal(ready.verdict, "approve");
 });
 
+test("review state distinguishes targeted evidence, full evidence, and stale phase-gate evidence", () => {
+  const base = {
+    changedFiles: ["src/a.mjs"],
+    allowedPaths: ["src/**"],
+    verifyCommands: ["node --test 'test/a.test.mjs'"],
+    contractVerifyCommands: ["npm test"],
+    verificationPlan: {
+      scope: "targeted", reason: "affected_tests", fullDeferred: true,
+      commands: ["node --test 'test/a.test.mjs'"], deferredCommands: ["npm test"],
+    },
+  };
+  const targeted = summarizeReviewState({
+    ...base,
+    lastVerify: {
+      allPassed: true, passedCount: 1, failedCount: 0, totalCount: 1, durationMs: 12,
+      verificationPlan: base.verificationPlan,
+      results: [{ command: "node --test 'test/a.test.mjs'", ok: true }],
+    },
+  });
+  assert.equal(targeted.verifyStatus, "pass");
+  assert.match(targeted.verifyLabel, /定向通过 1\/1 · 阶段全量待执行/);
+  assert.equal(targeted.verdict, "approve");
+
+  const fullPlan = { scope: "full", reason: "phase_gate", fullDeferred: false, commands: ["npm test"] };
+  const full = summarizeReviewState({
+    ...base,
+    verifyCommands: ["npm test"], verificationPlan: fullPlan,
+    lastVerify: {
+      allPassed: true, passedCount: 1, failedCount: 0, totalCount: 1, durationMs: 88,
+      verificationPlan: fullPlan, results: [{ command: "npm test", ok: true }],
+    },
+  });
+  assert.equal(full.verifyStatus, "pass");
+  assert.match(full.verifyLabel, /全量通过 1\/1/);
+  assert.doesNotMatch(full.verifyLabel, /阶段全量待执行/);
+
+  const stale = summarizeReviewState({
+    ...base,
+    verifyCommands: ["npm test"], verificationPlan: fullPlan,
+    lastVerify: {
+      allPassed: true, passedCount: 1, failedCount: 0, totalCount: 1, durationMs: 12,
+      verificationPlan: base.verificationPlan,
+      results: [{ command: "node --test 'test/a.test.mjs'", ok: true }],
+    },
+  });
+  assert.equal(stale.verifyStatus, "pending");
+  assert.equal(stale.verifyLabel, "待全量验证");
+  assert.equal(stale.verdict, "caution");
+
+  const manualFull = summarizeReviewState({
+    ...base,
+    lastVerify: {
+      allPassed: true, passedCount: 1, failedCount: 0, totalCount: 1, durationMs: 88,
+      verificationPlan: { ...fullPlan, reason: "manual_full" },
+      results: [{ command: "npm test", ok: true }],
+    },
+  });
+  assert.equal(manualFull.verifyStatus, "pass");
+  assert.match(manualFull.verifyLabel, /全量通过/);
+
+  const pendingGate = summarizeReviewState({ ...base, verifyCommands: ["npm test"], verificationPlan: fullPlan });
+  assert.equal(pendingGate.verifyLabel, "阶段收口全量验证");
+});
+
 test("review window keeps old and new line numbers across hunks, additions and deletions", () => {
   const rows = parseDiffLines([
     "--- a/src/app.js", "+++ b/src/app.js", "@@ -7,2 +7,3 @@ example",
@@ -197,7 +261,7 @@ test("HTTP E2E P4.2 review snapshot, single-file diff, real verifyCommands, and 
           forbiddenPaths: [".env*"],
           verifyCommands: [
             `"${nodeBin}" -e "console.log('verify_pass_ok')"`,
-            `"${nodeBin}" -e "console.error('leak sk-1234567890abcdefghijklmnop'); process.exit(2)"`,
+            `"${nodeBin}" -e "if (!require('fs').existsSync('docs/outside.md')) process.exit(0); console.error('leak sk-'+'1234567890abcdefghijklmnop'); process.exit(2)"`,
           ],
         },
       }),
@@ -298,7 +362,7 @@ test("HTTP E2E P4.2 review snapshot, single-file diff, real verifyCommands, and 
     assert.equal(vAll.verifyRun.passedCount, 1);
     assert.equal(vAll.verifyRun.failedCount, 1);
     assert.equal(vAll.verifyRun.results[1].exitCode, 2);
-    assert.doesNotMatch(vAll.verifyRun.results[1].stderr, /sk-1234567890abcdefghijklmnop/);
+    assert.doesNotMatch(vAll.verifyRun.results[1].stderr, /sk-\d{10}abcdefghijklmnop/);
 
     // 7. 生成 3 点审核简报：越界 + 验证失败时必须判定 reject
     const brief1 = await (await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/review-brief`, {
@@ -310,19 +374,30 @@ test("HTTP E2E P4.2 review snapshot, single-file diff, real verifyCommands, and 
     assert.equal(brief1.brief.points.length, 3);
     assert.equal(brief1.brief.verdict, "reject");
 
-    // 8. 清除越界文件并跑通过验证命令，再次生成简报应升级为 approve
+    // 8. 清除越界文件后先检验单条重跑，再验证全量通过。
     fs.rmSync(path.join(wtPath, "docs/outside.md"));
     await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/verify-commands`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({ commandIndex: 0 }),
     });
+    const post = async endpoint => (await fetch(base + "/api/tasks/" + taskId + "/" + endpoint, {
+      method: "POST", headers: authHeaders, body: "{}",
+    })).json();
+    app.orchestrator.secretary.memory.updateBehaviorProfile({ technicalDepth: 0 }, { alpha: 1 });
+    const partial = (await post("review-brief")).brief;
+    assert.equal(partial.adaptiveVerdict, "needs_evidence");
+    assert.equal(partial.audienceMode, "vibe");
+    assert.ok(partial.reworkDraft);
+    app.orchestrator.secretary.memory.updateBehaviorProfile({ technicalDepth: 1 }, { alpha: 1 });
+    assert.equal((await post("verify-commands")).verifyRun.passedCount, 2);
     const brief2 = await (await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/review-brief`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({}),
     })).json();
     assert.equal(brief2.ok, true);
+    assert.equal(brief2.brief.audienceMode, "pro_dev");
     assert.equal(brief2.review.scopeBlocked, false);
     assert.equal(brief2.brief.points.length, 3);
     assert.equal(brief2.brief.verdict, "approve");
@@ -347,4 +422,195 @@ test("console.html and main.js wire P4.2 right evidence review panel without bre
   assert.match(panelJs, /changes\.open\(review\.taskId, f\.path\)/, "file rows open the selected diff in a window");
   assert.doesNotMatch(panelJs, /review-diff-viewer|renderDiffViewer/, "the inspector never embeds code");
   assert.doesNotMatch(panelJs, /秘书\s*Agent/);
+});
+
+test("HTTP E2E done task code change history: merged commit (post-worktree cleanup), commit diff, and git_log fallback", async () => {
+  const repoDir = initTempGitRepo("ps-review-hist-");
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-review-hist-data-"));
+  const app = createApp({ port: 0, host: "127.0.0.1", dataDir, dryRunLaunch: true });
+
+  try {
+    const info = await app.start();
+    const base = `http://${info.host}:${info.port}`;
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${info.token}`,
+    };
+
+    const pJson = await (await fetch(`${base}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ name: "HistoryProj", rootPath: repoDir }),
+    })).json();
+    const projectId = pJson.project.id;
+
+    // Exercise redaction of a deleted historical secret. Adding one must now block merge.
+    const fakeSecret = ["sk", "1234567890abcdefghijklmnop"].join("-");
+    fs.appendFileSync(path.join(repoDir, "src/app.js"), "export const sample = '" + fakeSecret + "';\n");
+    execFileSync("git", ["commit", "-am", "historical fixture"], { cwd: repoDir, stdio: "ignore" });
+    // 1. 创建任务并派发 worktree，修改文件并提交，然后合入主分支
+    const t1Json = await (await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/tasks`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: "已完成合并任务",
+        contract: { allowedPaths: ["src/**"] },
+      }),
+    })).json();
+    const t1Id = t1Json.task.id;
+
+    await fetch(`${base}/api/tasks/${encodeURIComponent(t1Id)}/transition`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ nextStatus: "ready" }),
+    });
+    const disp1 = await (await fetch(`${base}/api/tasks/${encodeURIComponent(t1Id)}/dispatch`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    })).json();
+    const wt1 = disp1.run.worktreePath;
+    fs.writeFileSync(
+      path.join(wt1, "src/app.js"),
+      `export const version = 2;\nexport const name = 'history-demo';\n`,
+      "utf8"
+    );
+    execFileSync("git", ["add", "src/app.js"], { cwd: wt1, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", `feat(${t1Id}): update app for history`], { cwd: wt1, stdio: "ignore" });
+
+    await fetch(`${base}/api/tasks/${encodeURIComponent(t1Id)}/transition`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ nextStatus: "pending_review" }),
+    });
+    const mergeRes = await (await fetch(`${base}/api/tasks/${encodeURIComponent(t1Id)}/merge`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ confirmedBy: "user" }),
+    })).json();
+    assert.equal(mergeRes.ok, true);
+    assert.ok(mergeRes.mergedCommit);
+
+    // 模拟 worktree 目录被清理后，依然能从 mergedCommit 完整查看代码变动历史与单文件 Unified Diff
+    execFileSync("git", ["worktree", "remove", "--force", wt1], { cwd: repoDir, stdio: "ignore" });
+    assert.equal(fs.existsSync(wt1), false);
+
+    const revDone = await (await fetch(`${base}/api/tasks/${encodeURIComponent(t1Id)}/review`, {
+      headers: authHeaders,
+    })).json();
+    assert.equal(revDone.ok, true);
+    assert.equal(revDone.review.status, "done");
+    assert.equal(revDone.review.isHistory, true);
+    assert.equal(revDone.review.historySource, "merged_commit");
+    assert.equal(revDone.review.mergedCommit, mergeRes.mergedCommit);
+    assert.deepEqual(revDone.review.changedFiles, ["src/app.js"]);
+    assert.ok(revDone.review.fileStats.length === 1);
+    assert.ok(revDone.review.totalAdded >= 2);
+    assert.ok(revDone.review.historyCommits.length >= 1);
+
+    // 任务级历史 Diff（带脱敏校验）
+    const histDiff = await (await fetch(
+      `${base}/api/tasks/${encodeURIComponent(t1Id)}/diff?path=${encodeURIComponent("src/app.js")}`,
+      { headers: authHeaders }
+    )).json();
+    assert.equal(histDiff.ok, true);
+    assert.match(histDiff.diff.diff, /\+export const name = 'history-demo';/);
+    assert.equal(histDiff.diff.diff.includes(fakeSecret), false);
+
+    // 指定 commit 参数查看单个提交的 Diff，以及非法 commit 拦截
+    const commitSha = revDone.review.historyCommits[0].sha;
+    const commitDiff = await (await fetch(
+      `${base}/api/tasks/${encodeURIComponent(t1Id)}/diff?path=${encodeURIComponent("src/app.js")}&commit=${encodeURIComponent(commitSha)}`,
+      { headers: authHeaders }
+    )).json();
+    assert.equal(commitDiff.ok, true);
+    assert.equal(commitDiff.diff.commit, commitSha);
+    assert.match(commitDiff.diff.diff, /\+export const version = 2;/);
+
+    const badCommit = await fetch(
+      `${base}/api/tasks/${encodeURIComponent(t1Id)}/diff?path=${encodeURIComponent("src/app.js")}&commit=--bad`,
+      { headers: authHeaders }
+    );
+    assert.equal(badCommit.status, 400);
+
+    // 2. 外部提交/无 worktree 的已完成任务：按 allowedPaths 回溯 Git 提交历史
+    const t2Json = await (await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/tasks`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: "P9.9",
+        title: "外部导入已完成任务",
+        contract: { allowedPaths: ["src/**"] },
+      }),
+    })).json();
+    const t2Id = t2Json.task.id;
+    await fetch(`${base}/api/tasks/${encodeURIComponent(t2Id)}/approve`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ summary: "外部提交已验收" }),
+    });
+
+    const revFallback = await (await fetch(`${base}/api/tasks/${encodeURIComponent(t2Id)}/review`, {
+      headers: authHeaders,
+    })).json();
+    assert.equal(revFallback.ok, true);
+    assert.equal(revFallback.review.isHistory, true);
+    assert.equal(revFallback.review.historySource, "git_log");
+    assert.ok(revFallback.review.historyCommits.length >= 1);
+    assert.ok(revFallback.review.changedFiles.includes("src/app.js"));
+  } finally {
+    await app.stop();
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("left task tree opens status-specific menus and only opens history changes from the menu action", () => {
+  const mainJs = fs.readFileSync(new URL("../web/console/main.js", import.meta.url), "utf8");
+  const interactionsJs = fs.readFileSync(new URL("../web/console/task-interactions.js", import.meta.url), "utf8");
+  const panelJs = fs.readFileSync(new URL("../web/console/review-panel.js", import.meta.url), "utf8");
+
+  assert.doesNotMatch(mainJs, /createTreeHistoryButton/, "任务树节点行内不再渲染历史改动按钮");
+  assert.doesNotMatch(interactionsJs, /createTreeHistoryButton/, "任务交互模块内不再渲染历史改动按钮");
+  assert.doesNotMatch(panelJs, /createTreeHistoryButton/, "移除仅供任务树行内按钮使用的旧入口");
+  assert.match(mainJs, /import\("\/web\/console\/task-interactions\.js"\)/, "main.js 应加载 task-interactions.js");
+  assert.match(mainJs, /createTaskInteractions\(/, "main.js 应挂载 createTaskInteractions");
+  assert.match(mainJs, /onOpenHistory:/, "保留中栏原有历史入口");
+  assert.match(panelJs, /isHist \? "查看历史改动" : "查看改动"/, "保留审批中心原有历史入口");
+
+  const contextHandler = interactionsJs.match(/btn\.addEventListener\("contextmenu", \(e\) => \{[\s\S]*?\n\}\);/)?.[0] || "";
+  assert.ok(contextHandler, "任务树节点应保留右键入口");
+  assert.match(contextHandler, /openTaskAiPopover\(task, btn\)/);
+  assert.doesNotMatch(contextHandler, /openTaskReviewFromBoard|openChanges/, "右键只打开菜单，不直接打开审核或 Diff 窗口");
+  assert.doesNotMatch(contextHandler, /task\.status/, "所有节点共用同一个状态菜单分发入口");
+
+  const menuFn = interactionsJs.match(/function openTaskAiPopover\(task, anchorEl\) \{[\s\S]*?\n\}\ndocument\.addEventListener\("pointerdown"/)?.[0] || "";
+  assert.ok(menuFn, "应复用原浮窗的定位与清理逻辑");
+  assert.match(menuFn, /task\.status\s*===\s*"done"/);
+  assert.match(menuFn, /task\.status\s*===\s*"pending_review"/);
+  assert.match(menuFn, /renderTaskHistoryMenu\(pop, task\)/);
+  assert.match(menuFn, /renderTaskReviewMenu\(pop, task\)/);
+  assert.match(menuFn, /menuKind\s*===\s*"dispatch"[\s\S]*loadModelAffinity\(task\.id\)/, "仅派工菜单加载模型推荐");
+
+  const historyMenu = interactionsJs.match(/function renderTaskHistoryMenu\(pop, task\) \{[\s\S]*?(?=\nfunction renderTaskReviewMenu)/)?.[0] || "";
+  assert.match(historyMenu, /历史改动概括/);
+  assert.match(historyMenu, /查看历史改动/);
+  assert.match(historyMenu, /api\("GET", `\/api\/tasks\/\$\{encodeURIComponent\(task\.id\)\}\/review`\)/);
+  assert.match(historyMenu, /res\.review/);
+  assert.match(historyMenu, /fileStats/);
+  assert.match(historyMenu, /totalAdded/);
+  assert.match(historyMenu, /totalDeleted/);
+  assert.match(historyMenu, /taskAiPopoverEl\s*!==\s*pop\s*\|\|\s*taskAiPopoverTaskId\s*!==\s*task\.id/, "防止迟到的历史概括写入其他任务菜单");
+
+  const historyOpen = interactionsJs.match(/function openTaskHistoryFromMenu\(task\) \{[\s\S]*?(?=\nfunction renderTaskHistoryMenu)/)?.[0] || "";
+  assert.match(historyOpen, /openTaskReviewFromBoard\(task\.id\)/);
+  assert.match(historyOpen, /reviewPanel\?\.openChanges\(task\.id\)/);
+
+  const reviewMenu = interactionsJs.match(/function renderTaskReviewMenu\(pop, task\) \{[\s\S]*?(?=\nfunction openTaskAiPopover)/)?.[0] || "";
+  assert.match(reviewMenu, /打开审核中心/);
+  assert.match(reviewMenu, /openTaskReviewFromBoard\(task\.id\)/);
+  assert.match(reviewMenu, /查看改动/);
+  assert.match(reviewMenu, /reviewPanel\?\.openChanges\(task\.id\)/);
+
+  assert.match(interactionsJs, /canAssignTask\(task\)/, "草稿及其他原有状态继续使用派工限制");
 });

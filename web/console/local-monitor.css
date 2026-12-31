@@ -1,22 +1,63 @@
-#slm-toggle { color: var(--accent); border-color: var(--line); }
+/* web/console/local-monitor.css — T107 本地 SLM 遥测条与监控抽屉微交互、数字防抖与降动效治理 */
+
+@keyframes psSlmMonitorIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+#slm-toggle {
+  color: var(--accent);
+  border-color: var(--line);
+  cursor: default;
+  transition: border-color var(--ps-dur-fast, 140ms) ease, background-color var(--ps-dur-fast, 140ms) ease, transform var(--ps-dur-fast, 140ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+#slm-toggle span {
+  display: inline-block;
+  transition: transform var(--ps-dur-fast, 140ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+#slm-toggle[aria-expanded="false"] span { transform: rotate(180deg); }
+#slm-toggle:active,
+#slm-open:active,
+#slm-close:active { transform: scale(0.97); }
+#slm-toggle:focus-visible,
+#slm-open:focus-visible,
+#slm-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 #secretary-bar, #slm-strip { container-type: inline-size; }
 #secretary-bar #sec-bar-text { min-width: 80px; }
 @container (max-width: 545px) {
   #secretary-bar button, #slm-open { padding-inline: 4px; }
   #slm-strip .slm-optional { display: none; }
 }
-#slm-toggle[aria-expanded="false"] span { transform: rotate(180deg); }
 #slm-strip, #slm-monitor {
-  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 #slm-strip:not([hidden]) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px clamp(7px, 1vw, 12px); flex: none;
   padding: 5px 12px; background: var(--bg-sidebar); border-bottom: 1px solid var(--line);
+  contain: layout style;
 }
 #slm-strip > span { white-space: nowrap; }
 #slm-strip b, #slm-monitor b, #slm-title { color: var(--text); font-weight: 600; }
-#slm-strip [data-slm="rate"], #slm-open { color: var(--accent); }
-#slm-open { margin-left: auto; }
+#slm-strip [data-slm="rate"] {
+  color: var(--accent);
+  display: inline-block;
+  min-width: 7ch;
+}
+#slm-open {
+  color: var(--accent);
+  margin-left: auto;
+  cursor: default;
+  transition: transform var(--ps-dur-fast, 140ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1)), color var(--ps-dur-fast, 140ms) ease;
+}
 .slm-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .slm-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .slm-state[data-phase="ready"] { color: var(--status-success); }
@@ -25,9 +66,16 @@
 .slm-state[data-phase="offline"], .slm-state[data-phase="error"] { color: var(--status-waiting); }
 #slm-monitor {
   position: fixed; inset: auto 20px 40px auto; margin: 0; width: min(384px, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px); overflow: auto; padding: 0;
+  max-height: calc(100dvh - 32px); overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: 0;
+  contain: layout style;
   border: 1px solid var(--line-strong); border-radius: var(--radius-surface);
-  background: var(--bg-sidebar); box-shadow: 0 14px 56px rgba(0,0,0,.26); z-index: 50;
+  background: var(--ps-popover-bg, var(--bg-sidebar));
+  -webkit-backdrop-filter: var(--ps-popover-backdrop, none);
+  backdrop-filter: var(--ps-popover-backdrop, none);
+  box-shadow: var(--ps-shadow-lg); z-index: var(--z-monitor, 50);
+}
+#slm-monitor:not([hidden]) {
+  animation: psSlmMonitorIn var(--ps-dur-normal, 200ms) var(--ps-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 #slm-monitor header, #slm-monitor footer, .slm-speed, .slm-context > div {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -38,10 +86,10 @@
 #slm-monitor header:active { cursor: grabbing; }
 #slm-monitor header .slm-state { margin-left: auto; }
 #slm-title { font-size: 14px; }
-#slm-close { font-size: 19px; }
+#slm-close { font-size: 19px; cursor: default; }
 #slm-monitor small { display: block; font-size: 11px; color: var(--muted); }
 .slm-speed { margin: 0 16px; padding: 12px 14px; background: var(--accent-soft); border-radius: 10px; }
-.slm-speed strong { color: var(--accent); font-size: 26px; font-weight: 600; line-height: 1.4; }
+.slm-speed strong { color: var(--accent); font-size: 26px; font-weight: 600; line-height: 1.4; min-width: 5ch; }
 .slm-speed svg { width: 48%; color: var(--accent); }
 .slm-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; padding: 17px 20px; }
 .slm-stats b { font-size: 17px; line-height: 1.45; }
@@ -54,3 +102,23 @@
 #slm-usage::-webkit-progress-value { background: var(--accent); border-radius: 5px; }
 #slm-monitor footer { padding: 10px 18px; background: var(--surface); }
 #slm-monitor footer b { color: var(--status-success); }
+
+@media (hover: hover) and (pointer: fine) {
+  #slm-toggle:hover { border-color: var(--accent); background: var(--accent-soft); }
+  #slm-open:hover { text-decoration: underline; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #slm-toggle,
+  #slm-toggle span,
+  #slm-open,
+  #slm-monitor:not([hidden]) {
+    animation: none;
+    transition: none;
+  }
+  #slm-toggle:active,
+  #slm-open:active,
+  #slm-close:active {
+    transform: none;
+  }
+}

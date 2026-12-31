@@ -1,3 +1,4 @@
+import { escapeHtml } from "./dom.js";
 /**
  * web/console/inspirations.js — P3.4 灵感记录、内嵌智能助手整理、客户端未完提醒与任务树孵化闭环 UI
  */
@@ -57,15 +58,6 @@ export function filterInspirations(items = [], tab = "pending") {
   return list.filter((it) => it.status !== "archived");
 }
 
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 export function createInspirationController({
   api,
   getProjectContext,
@@ -121,14 +113,20 @@ export function createInspirationController({
     if (!reminderBtn) return;
     const n = Number(pendingCount) || 0;
     reminderBtn.classList.toggle("has-pending", n > 0);
-    reminderBtn.textContent = n > 0 ? `💡 灵感 (${n} 待完善)` : "💡 灵感";
     reminderBtn.setAttribute("data-pending-count", String(n));
+    const badgeEl = reminderBtn.querySelector(".insp-badge");
+    if (badgeEl) {
+      badgeEl.textContent = n > 0 ? String(n) : "";
+      badgeEl.hidden = n <= 0;
+    } else {
+      reminderBtn.textContent = n > 0 ? `💡 灵感 (${n} 待完善)` : "💡 灵感";
+    }
   }
 
   function syncTargetOptions() {
     if (!targetSelect) return;
     const prev = targetSelect.value || "local_assistant";
-    const members = (getMembers?.() || []).filter((m) => m && m.kind !== "mcp");
+    const members = (getMembers?.() || []).filter((m) => m && m.kind !== "mcp" && !m.hiddenCard);
     targetSelect.innerHTML = [
       `<option value="local_assistant">智能助手（本机模型直接生成任务树）</option>`,
       ...members.map(
@@ -243,32 +241,6 @@ export function createInspirationController({
 
   function ensureCaptureUi() {
     if (captureToggleBtn || !modal) return;
-    const styleId = "insp-capture-style";
-    if (!documentRef.getElementById(styleId)) {
-      const style = documentRef.createElement("style");
-      style.id = styleId;
-      style.textContent = `
-        #insp-capture-bar { padding: 8px; border-bottom: 1px solid var(--line); background: var(--bg-stage); display: flex; flex-direction: column; gap: 6px; }
-        #insp-capture-bar .insp-capture-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-        #insp-capture-bar .insp-capture-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: 0 0 6px; }
-        #insp-capture-bar .insp-capture-dot.is-on { background: var(--status-success); }
-        #insp-capture-bar .insp-capture-hint { font-size: 10.5px; color: var(--muted); line-height: 1.4; }
-        #insp-capture-bar .insp-capture-toggle.is-on { color: var(--status-success); border-color: var(--status-success); }
-        #insp-capture-bar .insp-capture-toggle.is-off { color: var(--muted); }
-        .insp-capture-meta { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 10px; padding: 9px 11px; display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--muted); }
-        .insp-capture-meta .insp-capture-meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; line-height: 1.5; }
-        .insp-capture-meta .insp-capture-meta-title { color: var(--text); font-weight: 650; }
-        .insp-source-badge, .insp-class-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--code-bg); color: var(--faint); white-space: nowrap; }
-        .insp-source-badge.hotkey { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
-        .insp-source-badge.clipboard { color: var(--status-success); border-color: var(--status-success); background: transparent; }
-        .insp-source-badge.manual { color: var(--muted); }
-        .insp-class-badge.pending { color: var(--status-waiting); border-color: var(--status-waiting); }
-        .insp-class-badge.ready { color: var(--accent); border-color: var(--accent-border); }
-        .insp-class-badge.fallback { color: var(--status-waiting); border-color: var(--status-waiting); }
-      `;
-      (documentRef.head || modal).appendChild(style);
-    }
-
     const bar = documentRef.createElement("div");
     bar.id = "insp-capture-bar";
     bar.setAttribute("aria-label", "后台灵感静默捕获");

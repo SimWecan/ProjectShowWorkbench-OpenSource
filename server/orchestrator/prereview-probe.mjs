@@ -16,7 +16,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { scrubSecrets } from "../core/protocol.mjs";
+import { redactSensitiveText, SECRET_RULES } from "../core/redaction.mjs";
+export { redactSensitiveText } from "../core/redaction.mjs";
 import { getHeadCommit, collectDiffAndScope } from "./worktree.mjs";
 import { executeTaskVerifyCommands, resolveTaskWorkContext } from "./review.mjs";
 
@@ -31,86 +32,8 @@ export const PRECHECK_STATUS = Object.freeze({
 const GIT_TIMEOUT_MS = 15_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 const MAX_UNTRACKED_SCAN_BYTES = 512 * 1024;
-const REDACTED = "***REDACTED***";
-
-/**
- * 顺序即优先级：特定 Token / 私钥 / JWT / 数据库 URL 优先于泛化赋值；
- * 同一行若多模式重叠，只保留优先级最高的一条发现，避免重复噪声。
- */
-const SECRET_RULES = [
-  {
-    kind: "pem_private_key",
-    priority: 10,
-    re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g,
-    redacted: "-----BEGIN *** PRIVATE KEY-----",
-  },
-  {
-    kind: "jwt",
-    priority: 20,
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    redacted: "eyJ***REDACTED***",
-  },
-  {
-    kind: "database_url_with_password",
-    priority: 30,
-    re: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|mssql|sqlserver):\/\/[^:\s\/]+:[^@\s]+@[^\s"'`]+/gi,
-    redacted: "[REDACTED_CONNECTION_STRING]",
-  },
-  {
-    kind: "aws_access_key",
-    priority: 40,
-    re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-    redacted: "AKIA***REDACTED***",
-  },
-  {
-    kind: "github_token",
-    priority: 50,
-    re: /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g,
-    redacted: "gh***REDACTED***",
-  },
-  {
-    kind: "openai_like_token",
-    priority: 60,
-    re: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
-    redacted: "sk-***REDACTED***",
-  },
-  {
-    kind: "terrafin_token",
-    priority: 62,
-    re: /\btf_[A-Za-z0-9_-]{12,}\b/g,
-    redacted: "tf_***REDACTED***",
-  },
-  {
-    kind: "google_api_key",
-    priority: 65,
-    re: /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-    redacted: "AIza***REDACTED***",
-  },
-  {
-    kind: "bearer_token",
-    priority: 70,
-    re: /\bBearer\s+[A-Za-z0-9._~+\/=-]{12,}/gi,
-    redacted: "Bearer ***REDACTED***",
-  },
-  {
-    kind: "generic_secret_assignment",
-    priority: 80,
-    re: /\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|aws_secret_access_key|password|passwd|pwd)\b\s*[:=]\s*["']?([^\s"'`,;]{6,})/gi,
-    redacted: REDACTED,
-  },
-];
-
 function cloneRuleRegex(rule) {
   return new RegExp(rule.re.source, rule.re.flags);
-}
-
-/** 对任意即将进入日志/快照/SSE 的文本再做一次密钥脱敏（不改写已存在的 [REDACTED]）。 */
-export function redactSensitiveText(value) {
-  let text = scrubSecrets(String(value ?? ""));
-  for (const rule of SECRET_RULES) {
-    text = text.replace(cloneRuleRegex(rule), rule.redacted);
-  }
-  return text;
 }
 
 function cleanError(err) {
@@ -380,7 +303,7 @@ function throwIfAborted(signal) {
   if (signal?.aborted) throw abortError();
 }
 
-async function runVerifyCheck({ task, project, executeVerifyCommands, signal, timeoutMs }) {
+async function runVerifyCheck({ task, project, executeVerifyCommands, signal, timeoutMs, getVerificationOptions }) {
   const commands = Array.isArray(task?.contract?.verifyCommands)
     ? task.contract.verifyCommands.map((c) => String(c || "").trim()).filter(Boolean)
     : [];
@@ -402,6 +325,7 @@ async function runVerifyCheck({ task, project, executeVerifyCommands, signal, ti
       project,
       signal,
       timeoutMs,
+      verification: getVerificationOptions?.(task) || {},
     });
     throwIfAborted(signal);
     const results = (verifyRun.results || []).map((result) => ({
@@ -417,6 +341,7 @@ async function runVerifyCheck({ task, project, executeVerifyCommands, signal, ti
       failedCount: verifyRun.failedCount,
       totalCount: verifyRun.totalCount,
       durationMs: verifyRun.durationMs,
+      verificationPlan: verifyRun.verificationPlan || null,
       results,
     };
   } catch (err) {
@@ -514,7 +439,7 @@ function runSecretsCheck({ ctx, signal }) {
   }
 }
 
-async function runProbe({ task, project, ctx, source, head, startedAt, signal, executeVerifyCommands, verifyTimeoutMs, startDelayMs }) {
+async function runProbe({ task, project, ctx, source, head, startedAt, signal, executeVerifyCommands, verifyTimeoutMs, startDelayMs, getVerificationOptions }) {
   if (startDelayMs > 0) {
     await delay(startDelayMs, undefined, { signal, ref: false });
   } else {
@@ -523,7 +448,7 @@ async function runProbe({ task, project, ctx, source, head, startedAt, signal, e
   }
   throwIfAborted(signal);
   const [verify, scope, secrets] = await Promise.all([
-    runVerifyCheck({ task, project, executeVerifyCommands, signal, timeoutMs: verifyTimeoutMs }),
+    runVerifyCheck({ task, project, executeVerifyCommands, signal, timeoutMs: verifyTimeoutMs, getVerificationOptions }),
     Promise.resolve().then(() => runScopeCheck({ task, ctx, signal })),
     Promise.resolve().then(() => runSecretsCheck({ ctx, signal })),
   ]);
@@ -569,6 +494,7 @@ export function createPrereviewProbe({
   getTask,
   getProject,
   executeVerifyCommands = executeTaskVerifyCommands,
+  getVerificationOptions = () => ({}),
   onPersist,
   onEvent,
   autoStartDelayMs = 100,
@@ -698,6 +624,7 @@ export function createPrereviewProbe({
           startedAt,
           signal: controller.signal,
           executeVerifyCommands,
+          getVerificationOptions,
           verifyTimeoutMs,
           startDelayMs,
         });

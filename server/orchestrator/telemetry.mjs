@@ -9,11 +9,14 @@
  * 5. 通过 onTelemetry 回调向 SSE 广播 workspace.telemetry 事件，并在 dispose() 时彻底释放所有 watcher 句柄。
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { promisify } from "node:util";
+import { createHash } from "node:crypto";
+import { matchGlob } from "../core/protocol.mjs";
 import path from "node:path";
 import { createThrashingFuse } from "../secretary/thrashing-fuse.mjs";
-import { collectDiffAndScope } from "./worktree.mjs";
+import { checkoutGit, classifyChangedFiles, collectDiffAndScope } from "./worktree.mjs";
 
 const IGNORED_SEGMENTS = new Set([
   ".git",
@@ -145,6 +148,65 @@ function isIgnoredWatchPath(filename) {
   return parts.some((seg) => IGNORED_SEGMENTS.has(seg));
 }
 
+// One baseline per GUI attempt. Project-level activity also includes other worktrees,
+// Git metadata and UI heartbeats, so it cannot be used as proof of progress here.
+const gitAsync = promisify(execFile);
+export function createGuiActivityProbe({ root, task, run, isCurrent }) {
+  const { id, worktreePath, branch, baseCommit } = run;
+  let previous, commonDir;
+  const current = () => isCurrent() && task.activeRunId === id && task.runs.includes(run) &&
+    run.worktreePath === worktreePath && run.branch === branch && run.baseCommit === baseCommit;
+
+  return async function sample(signal) {
+    if (!current() || !root || !worktreePath || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) return false;
+    const git = async (cwd, ...args) => (await gitAsync("git", ["--no-optional-locks", ...args], {
+      cwd, signal, timeout: 5000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
+    })).stdout;
+    try {
+      const dir = await fs.promises.realpath(worktreePath);
+      const project = await fs.promises.realpath(root);
+      if (dir === project) return false;
+      commonDir ??= (await git(project, "rev-parse", "--path-format=absolute", "--git-common-dir")).trimEnd();
+      const sameTree = async () => {
+        const [top, common, ref] = (await git(dir, "rev-parse", "--show-toplevel", "--path-format=absolute",
+          "--git-common-dir", "--symbolic-full-name", "HEAD")).trimEnd().split(/\r?\n/);
+        return top === dir && common === commonDir && ref === "refs/heads/" + branch;
+      };
+      if (!await sameTree()) return false;
+      const changed = await git(dir, "diff", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z", baseCommit, "--");
+      const added = await git(dir, "ls-files", "--others", "--exclude-standard", "-z");
+      const { allowedPaths = [], forbiddenPaths = [] } = task.contract || {};
+      const next = new Map();
+      let active = false;
+      for (const name of new Set((changed + added).split("\0"))) {
+        if (!name || isIgnoredWatchPath(name) || /^data\/|(?:^|\/)(?:coverage|\.cache)\/|(?:\.log|\.tmp|\.swp|~)$/i.test(name) ||
+            (allowedPaths.length && !allowedPaths.some(glob => matchGlob(name, glob))) ||
+            forbiddenPaths.some(glob => matchGlob(name, glob))) continue;
+        const file = path.resolve(dir, name);
+        if (!file.startsWith(dir + path.sep)) continue;
+        const stat = await fs.promises.lstat(file, { bigint: true });
+        if (!stat.isFile() || stat.nlink !== 1n || await fs.promises.realpath(file) !== file) continue;
+        const stamp = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+        const old = previous?.get(name);
+        if (old?.stamp === stamp) { next.set(name, old); continue; }
+        const hash = createHash("sha256");
+        for await (const chunk of fs.createReadStream(file, { signal, flags: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW })) {
+          hash.update(chunk);
+        }
+        const digest = hash.digest("hex");
+        if (previous && old?.digest !== digest) active = true;
+        next.set(name, { stamp, digest });
+      }
+      if ((active && !await sameTree()) || !current() || signal?.aborted) return false;
+      previous = next;
+      return active;
+    } catch {
+      // A missing tree, interrupted read or unavailable Git is never a renewal.
+      return false;
+    }
+  };
+}
+
 export function deriveTaskHealth(task, scope = null) {
   const st = String(task?.status || "draft");
   if (scope?.scopeBlocked || ["verify_failed", "merge_conflict", "failed", "disconnected"].includes(st)) {
@@ -166,6 +228,13 @@ function buildMonitorSummary(task, scope, numstat, health) {
     return `状态异常（${task.status}）：需检查工作区冲突或校验日志`;
   }
   if (health === "review") {
+    const dtBlocked = task.evidence?.directTrustBlocked;
+    if (dtBlocked?.error) {
+      const paths = Array.isArray(dtBlocked.paths) && dtBlocked.paths.length
+        ? `（${dtBlocked.paths.slice(0, 2).join(", ")}）`
+        : "";
+      return `直接信任自动合并受阻：${dtBlocked.error}${paths}`;
+    }
     return changedCount > 0
       ? `待实证验收：共 ${changedCount} 个文件变动（+${numstat.addedLines} / -${numstat.deletedLines}），路径合规`
       : "待实证验收：当前工作区暂未检测到 Git 文件改动";
@@ -182,6 +251,10 @@ export function createWorkspaceTelemetry({
   getProject,
   listProjectTasks,
   getTask,
+  sampleWorkspace = null,
+  isCheckingOut = null,
+  invalidateStats = null,
+  dataDir = "",
   getLedgerSummary = null,
   getTaskCost = null,
   onFuse = null,
@@ -189,8 +262,9 @@ export function createWorkspaceTelemetry({
   debounceMs = 350,
 } = {}) {
   const fuse = getTaskCost && onFuse ? createThrashingFuse({ getTask, getTaskCost, onTrip: onFuse }) : null;
+  const runtime = dataDir && fs.realpathSync(dataDir);
   const watchers = new Map(); // dirPath -> { watcher, projectIds: Set<string> }
-  const debounceTimers = new Map(); // projectId -> Timeout
+  const debounceTimers = new Map(); // projectId -> { timer, started }
   const snapshots = new Map(); // projectId -> snapshot
   const recentActivityByProject = new Map(); // projectId -> { file, at }
 
@@ -225,8 +299,16 @@ export function createWorkspaceTelemetry({
       };
     }
     const branch = getCurrentBranch(dirPath);
-    const scope = collectDiffAndScope(dirPath, { baseCommit, allowedPaths, forbiddenPaths });
-    const numstat = collectNumstat(dirPath, baseCommit);
+    const options = { baseCommit, allowedPaths, forbiddenPaths };
+    let scope, clean = false;
+    try {
+      scope = collectDiffAndScope(dirPath, { ...options, strict: true });
+      clean = !scope.changedFiles.length;
+    } catch {
+      // A failed probe cannot certify a clean checkout. Preserve partial telemetry.
+      scope = collectDiffAndScope(dirPath, options);
+    }
+    const numstat = clean ? { addedLines: 0, deletedLines: 0, fileStats: [] } : collectNumstat(dirPath, baseCommit);
     return {
       exists: true,
       isGit: true,
@@ -241,7 +323,50 @@ export function createWorkspaceTelemetry({
     };
   }
 
-  function inspectTask(task, project = null) {
+  // One extra Git reader at most. Start it alongside the root sample, never
+  // ahead of a dispatch, and reuse only a verified clean active worktree.
+  async function watchSelection(projectId, readSample, check) {
+    const selected = { selected: true };
+    const task = listProjectTasks?.(projectId)?.tasks?.find(t => t.status === "running" && t.activeRunId);
+    const run = task?.runs?.find(r => r.id === task.activeRunId);
+    const dir = run?.worktreePath;
+    const entry = dir && watchers.get(dir);
+    const project = getProject?.(projectId);
+    const root = project && watchers.get(path.resolve(project.rootPath));
+    if (!readSample || !root || !entry || !run.baseCommit || !entry.projectIds.has(projectId)) {
+      return watchProject(projectId, selected, readSample);
+    }
+    const activity = recentActivityByProject.get(projectId);
+    const previous = snapshots.get(projectId);
+    const revision = entry.revision, linkedRevision = root.linkedRevision;
+    const status = gitAsync(checkoutGit(), ["--no-optional-locks", "status", "--porcelain", "-uall", "-z"], {
+      cwd: dir, encoding: "utf8", timeout: 5000,
+    }).then(({ stdout }) => stdout === "", () => false);
+    let sample, error, publish;
+    try { sample = readSample(projectId, { ...selected, deferSelection: fn => { publish = fn; } }); }
+    catch (err) { error = err; }
+    const pending = debounceTimers.get(projectId);
+    if (pending) pending.probing = true;
+    const clean = await status;
+    if (pending) pending.probing = false;
+    check();
+    // A new event or a concurrent refresh supersedes both halves. Don't
+    // consume the newer hint with an earlier root sample.
+    if (activity !== recentActivityByProject.get(projectId) || previous !== snapshots.get(projectId) ||
+        watchers.get(path.resolve(project.rootPath)) !== root) {
+      return watchProject(projectId, selected);
+    }
+    const candidate = clean && root.linkedRevision === linkedRevision &&
+      watchers.get(dir) === entry && entry.revision === revision
+      ? { task, run, dir } : null;
+    return watchProject(projectId, selected, () => {
+      if (error) throw error;
+      publish?.();
+      return sample;
+    }, candidate);
+  }
+
+  function inspectTask(task, project = null, archived = false, inspectRoot = null, candidate = null) {
     if (!task) return null;
     const runs = Array.isArray(task.runs) ? task.runs : [];
     const activeRun = runs.find((r) => r.id === task.activeRunId) || runs[runs.length - 1] || null;
@@ -257,18 +382,23 @@ export function createWorkspaceTelemetry({
         allowedPaths.length > 0 ||
         forbiddenPaths.length > 0);
 
-    const dirInfo = hasWorktree
+    const sameRun = hasWorktree && !archived && candidate?.task === task && candidate.run === activeRun &&
+      fs.existsSync(path.join(targetDir, ".git")) &&
+      candidate.dir === targetDir && task.activeRunId === activeRun.id && task.status === "running";
+    const head = sameRun && runGitSafe(targetDir, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
+    const verified = head?.ok && head.stdout.trimEnd() === activeRun.baseCommit + "\n" + activeRun.branch;
+    const dirInfo = verified
+      ? { exists: true, isGit: true, branch: activeRun.branch, ...classifyChangedFiles([], allowedPaths, forbiddenPaths),
+          addedLines: 0, deletedLines: 0, fileStats: [] }
+      : hasWorktree && !archived
       ? inspectDirectory(targetDir, {
           baseCommit: activeRun.baseCommit || "",
           allowedPaths,
           forbiddenPaths,
         })
-      : shouldInspectRoot
-        ? inspectDirectory(targetDir, {
-            baseCommit: "",
-            allowedPaths,
-            forbiddenPaths,
-          })
+      : shouldInspectRoot && !archived
+        ? (inspectRoot ? inspectRoot(allowedPaths, forbiddenPaths)
+          : inspectDirectory(targetDir, { allowedPaths, forbiddenPaths }))
         : {
             exists: Boolean(targetDir && fs.existsSync(targetDir)),
             isGit: Boolean(targetDir && fs.existsSync(path.join(targetDir, ".git"))),
@@ -277,14 +407,16 @@ export function createWorkspaceTelemetry({
             outOfScopeFiles: task.evidence?.outOfScopeFiles || [],
             forbiddenHits: task.evidence?.forbiddenHits || [],
             scopeBlocked: Boolean(task.evidence?.scopeBlocked),
-            addedLines: 0,
-            deletedLines: 0,
-            fileStats: [],
+            addedLines: task.evidence?.totalAdded || 0,
+            deletedLines: task.evidence?.totalDeleted || 0,
+            fileStats: task.evidence?.fileStats || [],
           };
 
     const stopped = task.status === "ready" && task.activeRunId && task.supervision?.fuse?.runId === task.activeRunId;
     const health = stopped ? "alert" : deriveTaskHealth(task, dirInfo);
-    const monitorSummary = buildMonitorSummary(task, dirInfo, dirInfo, health);
+    const monitorSummary = archived
+      ? (task.evidence ? `历史记录：${dirInfo.changedFiles.length} 个文件改动` : "任务已结束，无历史改动记录")
+      : buildMonitorSummary(task, dirInfo, dirInfo, health);
     return {
       taskId: task.id,
       title: task.title,
@@ -305,16 +437,47 @@ export function createWorkspaceTelemetry({
       deletedLines: dirInfo.deletedLines,
       fileStats: dirInfo.fileStats,
       monitorSummary: stopped ? "已自动熔断，工作区已保留。核对改动后可手动重派。" : monitorSummary,
-      measuredAt: new Date().toISOString(),
+      measuredAt: archived ? task.evidence?.verifiedAt || task.updatedAt || null : new Date().toISOString(),
     };
   }
 
-  function collectProjectSnapshot(projectId, { trigger = "poll", changedHint = "" } = {}) {
+  function collectProjectSnapshot(projectId, { trigger = "poll", changedHint = "", selected = false, refreshTaskId = null, tasks, readSample = sampleWorkspace, candidate } = {}) {
     const project = getProject?.(projectId);
-    if (!project) return null;
-
-    const rootInfo = inspectDirectory(project.rootPath);
-    const taskList = listProjectTasks?.(projectId)?.tasks || [];
+    const previous = snapshots.get(projectId);
+    if (!project && !previous) return null;
+    const updatedAt = new Date(Math.max(Date.now(), previous ? Date.parse(previous.updatedAt) + 1 : 0)).toISOString();
+    if (!project) {
+      const unavailable = {
+        projectId, rootPath: previous.rootPath, updatedAt, trigger,
+        error: "工程目录已失效，请重新选择工程",
+      };
+      snapshots.set(projectId, unavailable);
+      return unavailable;
+    }
+    let sample, error;
+    try {
+      sample = readSample?.(project.id, { selected });
+    } catch (err) {
+      error = err.statusCode ? err.message : "工作区核验失败，请检查目录后重试";
+    }
+    const rootInfo = sample ? {
+      isGit: sample.summary.isGitRoot, branch: sample.summary.branch,
+      changedFiles: sample.changes.changedFiles, fileStats: sample.changes.fileStats,
+      addedLines: sample.changes.totalAdded, deletedLines: sample.changes.totalDeleted,
+    } : error ? null : inspectDirectory(project.rootPath);
+    // Keep this cache local to one sample. Task numstat separates staged and
+    // unstaged edits, whereas the project summary measures the net change.
+    let taskRoot = !sample || !rootInfo.changedFiles.length ? rootInfo : null;
+    if (sample && !taskRoot && rootInfo.fileStats.length === rootInfo.changedFiles.length &&
+        rootInfo.fileStats.every(f => f.status === "untracked")) {
+      // Git numstat excludes untracked files. Preserve the paths for scope checks.
+      taskRoot = { ...rootInfo, addedLines: 0, deletedLines: 0, fileStats: [] };
+    }
+    function inspectRoot(allowed, forbidden) {
+      taskRoot ??= inspectDirectory(project.rootPath);
+      return { ...taskRoot, ...classifyChangedFiles(taskRoot.changedFiles, allowed, forbidden) };
+    }
+    const taskList = tasks ?? listProjectTasks?.(projectId)?.tasks ?? [];
     const taskTelemetry = {};
     const pathsByTask = new Map();
     let alertCount = 0;
@@ -327,7 +490,10 @@ export function createWorkspaceTelemetry({
         Boolean(t.assignee) ||
         Boolean(t.activeRunId);
       if (!isInteresting) continue;
-      const item = inspectTask(t, project);
+      // A retained worktree is not a live worker. Explicit single-task refresh
+      // still reads Git, but routine samples reuse the recorded review evidence.
+      const archived = (t.status === "done" || t.status === "cancelled") && t.id !== refreshTaskId;
+      const item = inspectTask(t, project, archived, inspectRoot, candidate);
       if (!item) continue;
       if (fuse) {
         const run = t.runs?.find(r => r.id === t.activeRunId);
@@ -369,7 +535,9 @@ export function createWorkspaceTelemetry({
       trigger,
       changedHint,
       recentActivity: recentAct,
-      workspace: {
+      error,
+      sample,
+      workspace: rootInfo && {
         isGit: rootInfo.isGit,
         branch: rootInfo.branch,
         dirty: rootInfo.changedFiles.length > 0,
@@ -388,22 +556,40 @@ export function createWorkspaceTelemetry({
       },
       projectTokens,
       tasks: taskTelemetry,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
     snapshots.set(projectId, snap);
     return snap;
   }
 
   function scheduleEmit(projectId, changedHint = "") {
-    // A stream of writes must not postpone observation indefinitely.
-    if (debounceTimers.has(projectId)) return;
-    const timer = setTimeout(() => {
+    // Coalesce a burst at the trailing edge, with a hard deadline for continuous writes.
+    const pending = debounceTimers.get(projectId);
+    const started = pending?.started ?? Date.now();
+    if (pending) clearTimeout(pending.timer);
+    const wait = Math.min(debounceMs, Math.max(0, started + 2 * debounceMs - Date.now()));
+    const timer = setTimeout(function emit() {
+      // A synchronous status/diff scan can block Git's completion callback.
+      // Keep the original deadline so monitoring and fuses cannot starve.
+      if (Date.now() < started + 2 * debounceMs && isCheckingOut?.(projectId)) {
+        return scheduleEmit(projectId, changedHint);
+      }
+      // Root status can block the event loop past the deadline while the
+      // child is already exiting. Allow one bounded drain, never extend it
+      // for a new hint, a stalled process or a stream of writes.
+      const entry = debounceTimers.get(projectId);
+      if (entry?.probing && !entry.draining) {
+        entry.draining = true;
+        entry.timer = setTimeout(emit, 25);
+        entry.timer.unref?.();
+        return;
+      }
       debounceTimers.delete(projectId);
       const snap = collectProjectSnapshot(projectId, { trigger: "fs_watch", changedHint });
       if (snap) onTelemetry?.(snap);
-    }, debounceMs);
-    if (typeof timer.unref === "function") timer.unref();
-    debounceTimers.set(projectId, timer);
+    }, wait);
+    timer.unref?.();
+    debounceTimers.set(projectId, { timer, started, changedHint });
   }
 
   function attachDirWatcher(dirPath, projectId, recursive = false) {
@@ -416,10 +602,23 @@ export function createWorkspaceTelemetry({
     }
     try {
       const projectIds = new Set([projectId]);
+      const entry = { projectIds, revision: 0, linkedRevision: 0 };
       const watcher = fs.watch(norm, { persistent: false, recursive }, (_eventType, filename) => {
-        if (isIgnoredWatchPath(filename)) return;
+        entry.revision++;
         const cleanFile = filename ? String(filename) : "";
+        // Native checkout emits thousands of paths under the already ignored
+        // worktree directory. The task watcher receives paths relative to its own root.
+        if (cleanFile.startsWith(".td-worktrees/") || cleanFile.startsWith(".td-worktrees\\")) return;
+        const full = path.resolve(norm, cleanFile);
+        if (runtime && (full === runtime || full.startsWith(runtime + path.sep))) return;
+        // Staging in a linked tree can change only its private Git index.
+        if (/^\.git[\\/]worktrees[\\/][^\\/]+[\\/](?:index|HEAD)$/.test(cleanFile)) entry.linkedRevision++;
+        // Index and ref changes can occur without edits in the working tree.
+        const gitEvent = recursive && /^\.git\/(index|HEAD|packed-refs|refs\/heads\/.+)$/.test(cleanFile.replaceAll("\\", "/"));
+        if (!gitEvent && isIgnoredWatchPath(filename)) return;
         for (const pid of projectIds) {
+          // Invalidate every hint, even when only one snapshot will be emitted.
+          if (!gitEvent) invalidateStats?.(pid, cleanFile ? full : null);
           recentActivityByProject.set(pid, {
             file: cleanFile,
             dir: norm,
@@ -429,20 +628,22 @@ export function createWorkspaceTelemetry({
         }
       });
       watcher.on("error", () => {
+        for (const pid of projectIds) invalidateStats?.(pid);
         try { watcher.close(); } catch {}
         watchers.delete(norm);
       });
-      watchers.set(norm, { watcher, projectIds });
+      entry.watcher = watcher;
+      watchers.set(norm, entry);
     } catch {
       // 某些受限目录不支持 fs.watch 时静默降级为按需采样
     }
   }
 
-  function watchProject(projectId) {
+  function watchProject(projectId, { selected = false, deferSample = false, attachOnly = false } = {}, readSample, candidate) {
     const project = getProject?.(projectId);
     if (!project) return null;
     const watched = new Set([path.resolve(project.rootPath)]);
-    attachDirWatcher(project.rootPath, project.id);
+    attachDirWatcher(project.rootPath, project.id, true);
     const taskList = listProjectTasks?.(project.id)?.tasks || [];
     for (const t of taskList) {
       if (!t.activeRunId || !COLLISION_STATUSES.has(t.status)) continue;
@@ -457,7 +658,26 @@ export function createWorkspaceTelemetry({
       entry.watcher.close();
       watchers.delete(dir);
     }
-    return collectProjectSnapshot(project.id, { trigger: "watch_init" });
+    // Attach watchers immediately. Share the initial Git scan with the first
+    // burst of file changes instead of blocking the dispatch acknowledgement.
+    if (attachOnly) return null;
+    if (deferSample) {
+      scheduleEmit(project.id);
+      return null;
+    }
+    const pending = debounceTimers.get(project.id);
+    const snap = collectProjectSnapshot(project.id, {
+      trigger: "watch_init", selected, tasks: taskList, readSample, candidate,
+      changedHint: selected ? pending?.changedHint : "",
+    });
+    // A verified selection covers hints already invalidated by the watcher,
+    // including the new worktree. Keep newer events and failed reads pending.
+    if (selected && pending && pending === debounceTimers.get(project.id) && snap?.sample && !snap.error) {
+      clearTimeout(pending.timer);
+      debounceTimers.delete(project.id);
+      onTelemetry?.(snap);
+    }
+    return snap;
   }
 
   function getProjectTelemetry(projectId, { refresh = true } = {}) {
@@ -469,14 +689,14 @@ export function createWorkspaceTelemetry({
     const task = getTask?.(taskId);
     if (!task) throw Object.assign(new Error(`任务不存在: ${taskId}`), { statusCode: 404 });
     const project = getProject?.(task.projectId);
-    const projectSnap = project ? collectProjectSnapshot(project.id, { trigger: "task_refresh" }) : null;
+    const projectSnap = project ? collectProjectSnapshot(project.id, { trigger: "task_refresh", refreshTaskId: task.id }) : null;
     if (projectSnap) onTelemetry?.(projectSnap);
     return { taskTelemetry: projectSnap?.tasks[task.id] || inspectTask(task, project), projectTelemetry: projectSnap };
   }
 
   function dispose() {
     fuse?.dispose();
-    for (const timer of debounceTimers.values()) clearTimeout(timer);
+    for (const { timer } of debounceTimers.values()) clearTimeout(timer);
     debounceTimers.clear();
     for (const entry of watchers.values()) {
       try { entry.watcher.close(); } catch {}
@@ -485,7 +705,7 @@ export function createWorkspaceTelemetry({
   }
 
   return {
-    watchProject,
+    watchProject, watchSelection,
     checkTaskUsage: id => fuse?.check(id),
     getProjectTelemetry,
     refreshTaskTelemetry,

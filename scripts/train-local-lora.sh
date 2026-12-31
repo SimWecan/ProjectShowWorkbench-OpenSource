@@ -4,6 +4,14 @@ set -euo pipefail
 umask 077
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+# 按需端侧增量：由 Node 调度器核验真实反馈、机器空闲、单实例锁和训练指纹。
+# 手工指定数据目录的直接训练保持原行为，不绕过人工实验入口。
+if [[ ${1:-} == "--auto" ]]; then
+  shift
+  exec node "$ROOT/scripts/auto-mlx-incremental.mjs" "$@"
+fi
+
 DATA_DIR=${1:-"$ROOT/data/lora-dataset"}
 BACKEND=${BACKEND:-mlx}
 ADAPTER_PATH=${ADAPTER_PATH:-"$ROOT/data/local-slm/adapters-qwen3-projectshow"}

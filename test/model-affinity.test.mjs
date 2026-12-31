@@ -123,6 +123,42 @@ test("样本达到 5 条后按目标语言和模块排序，并返回可核验�
   assert.ok(result.recommendations.every((item) => item.score !== null || item.memberId === "mem_empty"));
 });
 
+test("T46 停用成员保留历史亲和度证据但退出主备推荐，恢复后重新计分", () => {
+  const target = {
+    id: "target_disable",
+    projectId: "prj_a",
+    title: "停用推荐目标",
+    status: "ready",
+    difficulty: 0.8,
+    direction: "coding",
+    contract: { allowedPaths: ["server/target.ts"] },
+  };
+  const tasks = [history("alpha_history", "mem_alpha"), target];
+  const disabledMembers = members.map(member => member.id === "mem_alpha" ? { ...member, enabled: false } : member);
+  const disabled = buildModelAffinity({ projectId: "prj_a", taskId: target.id, tasks, members: disabledMembers });
+  const profile = disabled.recommendations.find(item => item.memberId === "mem_alpha");
+
+  assert.equal(profile.enabled, false);
+  assert.equal(profile.sampleCount, 1);
+  assert.equal(profile.firstPassRate, 1);
+  assert.deepEqual(profile.topLanguages, [{ name: "TypeScript", count: 1 }]);
+  assert.equal(profile.canRecommend, false);
+  assert.equal(profile.score, null);
+  assert.match(profile.label, /已停用/);
+  assert.doesNotMatch(profile.label, /^推荐/);
+  assert.match(profile.reasons[0], /仅保留历史战绩/);
+  assert.ok(profile.reasons.every(reason => !/综合匹配/.test(reason)));
+  assert.notEqual(disabled.nodeDispatch.recommended.memberId, "mem_alpha");
+  assert.notEqual(disabled.nodeDispatch.alternative.memberId, "mem_alpha");
+
+  const restored = buildModelAffinity({ projectId: "prj_a", taskId: target.id, tasks, members });
+  const restoredProfile = restored.recommendations.find(item => item.memberId === "mem_alpha");
+  assert.equal(restoredProfile.enabled, true);
+  assert.equal(restoredProfile.canRecommend, true);
+  assert.equal(typeof restoredProfile.score, "number");
+  assert.equal(restoredProfile.sampleCount, profile.sampleCount);
+});
+
 test("没有路径特征时匹配分保持中性，成本缺失不会被当成零成本优势", () => {
   const tasks = [];
   for (let index = 0; index < 5; index += 1) {
@@ -197,24 +233,70 @@ test("HTTP 画像接口要求鉴权，校验工程归属，并保留零历史成
   }
 });
 
-test("前端在拖拽与执行者弹窗加载客观推荐，但不自动改派", () => {
+test("前端隐藏推荐分数与样本数，仅用氛围光效提示推荐对象且不自动改派", () => {
   const js = fs.readFileSync(path.join(ROOT, "web", "console", "main.js"), "utf8");
+  const interactionsJs = fs.readFileSync(path.join(ROOT, "web", "console", "task-interactions.js"), "utf8");
   const html = fs.readFileSync(path.join(ROOT, "web", "console.html"), "utf8");
 
   assert.match(js, /modelAffinity/);
   assert.match(js, /function loadModelAffinity/);
   assert.match(js, /function renderModelAffinity/);
   assert.match(js, /model-affinity\?taskId=/);
-  assert.match(js, /startTaskDrag[\s\S]*loadModelAffinity\(task\.id\)/);
-  assert.match(js, /openTaskAiPopover[\s\S]*loadModelAffinity\(task\.id\)/);
+  assert.match(js, /import\("\/web\/console\/task-interactions\.js"\)/);
+  assert.match(js, /createTaskInteractions\([\s\S]*loadModelAffinity/);
+  assert.match(interactionsJs, /startTaskDrag[\s\S]*loadModelAffinity\(task\.id\)/);
+  assert.match(interactionsJs, /openTaskAiPopover[\s\S]*loadModelAffinity\(task\.id\)/);
   assert.match(js, /affinityRequest/);
-  assert.match(js, /textContent\s*=\s*(?:profile\.)?(?:label|recommendation\.label)/);
-  assert.match(js, /样本不足|暂无画像|画像加载失败/);
-  assert.match(html, /\.client-affinity\s*\{/);
-  assert.match(html, /\.task-ai-affinity\s*\{/);
-  assert.match(js, /badge\.append\(iconBox, nameSpan, dot\);[\s\S]*?badge\.appendChild\(chk\);[\s\S]*?badge\.appendChild\(affinity\);/);
+  assert.match(js, /\.client-tile\[data-member-id\], \.task-ai-badge\[data-member-id\]/);
+  const renderer = js.match(/function renderModelAffinity\([\s\S]*?\n  \}/)?.[0] || "";
+  assert.ok(renderer, "应存在独立画像渲染函数");
+  assert.match(renderer, /const isRecommended = Boolean\(recommendation\?\.label\.startsWith\("推荐"\)\)/);
+  assert.match(renderer, /classList\.toggle\("is-recommended", isRecommended\)/);
+  assert.doesNotMatch(renderer, /textContent\s*=\s*(?:profile\.)?(?:label|recommendation\.label)/);
+  assert.doesNotMatch(js, /client-affinity|task-ai-affinity/);
+  assert.doesNotMatch(interactionsJs, /client-affinity|task-ai-affinity/);
+  assert.doesNotMatch(html, /\.client-affinity|\.task-ai-affinity/);
+  assert.match(html, /\.client-tile\.is-recommended,\s*\.task-ai-badge\.is-recommended\s*\{[^}]*box-shadow:[^}]*var\(--accent-soft\)/);
 
   const loader = js.match(/async function loadModelAffinity\([\s\S]*?\n  \}/)?.[0] || "";
   assert.ok(loader, "应存在独立画像加载函数");
   assert.doesNotMatch(loader, /\/assign|\/dispatch|assignTaskToMember/);
+});
+
+test("hiddenCard + canonicalMemberId folds companion scores to canonical member without removing backend channels", async () => {
+  const { createMemberRegistry } = await import("../server/orchestrator/members.mjs");
+  const { createCommandRouter } = await import("../server/orchestrator/router.mjs");
+  const vault = { stripSecretsForDisk: (m) => ({ ...m }), hasKey: () => false, setKey: () => ({ keyPreview: "" }), deleteKey: () => {} };
+  const members = [
+    { id: "mem_agy", name: "Antigravity", kind: "cli", cliCommand: "/Applications/Gemini.app/Contents/Helpers/agy", launchTarget: "/Applications/Gemini.app", hiddenCard: true, canonicalMemberId: "mem_gem" },
+    { id: "mem_gem", name: "Gemini", kind: "gui", launchTarget: "/Applications/Gemini.app" },
+    { id: "mem_codex", name: "Codex", kind: "cli", cliCommand: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", launchTarget: "/Applications/ChatGPT.app", hiddenCard: true, canonicalMemberId: "mem_gpt" },
+    { id: "mem_gpt", name: "ChatGPT", kind: "gui", launchTarget: "/Applications/ChatGPT.app" },
+  ];
+  const registry = createMemberRegistry({ secretVault: vault, initialMembers: members });
+  const router = createCommandRouter({ memberRegistry: registry });
+
+  // 后端通道保留，但 @ 自动补全隐藏 Codex / Antigravity
+  assert.ok(registry.get("mem_codex")?.cliCommand.includes("codex"));
+  assert.ok(registry.get("mem_agy")?.cliCommand.includes("agy"));
+  const ac = router.autocomplete("");
+  const names = ac.localClients.map((c) => c.name);
+  assert.deepEqual(names, ["Gemini", "ChatGPT"]);
+
+  // 历史战绩与赋分自动归入 ChatGPT 和 Gemini
+  const tasks = [
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `t_c_${i}`, projectId: "p1", status: "done", assignee: "mem_codex",
+      runs: [{ id: `r_${i}`, clientId: "mem_codex" }], reworkHistory: [], evidence: { changedFiles: ["server/a.mjs"], outOfScopeFiles: [] },
+    })),
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `t_a_${i}`, projectId: "p1", status: "done", assignee: "mem_agy",
+      runs: [{ id: `ra_${i}`, clientId: "mem_agy" }], reworkHistory: [], evidence: { changedFiles: ["web/b.js"], outOfScopeFiles: [] },
+    })),
+  ];
+  const affinity = buildModelAffinity({ projectId: "p1", tasks, members: registry.list() });
+  assert.deepEqual(affinity.profiles.map((p) => p.memberName).sort(), ["ChatGPT", "Gemini"]);
+  assert.equal(affinity.profiles.find((p) => p.memberId === "mem_gpt").sampleCount, 5);
+  assert.equal(affinity.profiles.find((p) => p.memberId === "mem_gem").sampleCount, 5);
+  assert.ok(affinity.profiles.find((p) => p.memberId === "mem_gpt").score > 0);
 });

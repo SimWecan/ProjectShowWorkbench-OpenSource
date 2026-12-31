@@ -20,7 +20,7 @@ const SYSTEM_COMMANDS = [
 export function createCommandRouter({ memberRegistry, defaultPlannerName = "Kimi" } = {}) {
   function autocomplete(prefix = "") {
     const q = String(prefix || "").replace(/^@/, "").toLowerCase();
-    const members = memberRegistry.list();
+    const members = memberRegistry.list().filter((m) => !m.hiddenCard);
 
     const localClients = members
       .filter((m) => m.kind !== "api" && (!q || m.name.toLowerCase().includes(q)))

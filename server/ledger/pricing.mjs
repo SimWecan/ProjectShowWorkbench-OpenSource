@@ -105,9 +105,80 @@ export function lookupModelRateUsd(model, customPricing = {}) {
   return { input: 0.5, output: 1.5, cacheRead: 0.05 };
 }
 
-export function computeRecordCostUsd(usage, model, { isLocalZeroCost = false, customPricing = {} } = {}) {
+export const BASELINE_PRICING_DATE = "1970-01-01";
+
+export function normalizeEffectiveDate(value) {
+  const s = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "";
+  const t = Date.parse(`${s}T00:00:00Z`);
+  if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== s) return "";
+  return s;
+}
+
+function normalizeCustomPricingMap(map = {}) {
+  const next = {};
+  if (!map || typeof map !== "object" || Array.isArray(map)) return next;
+  for (const [k, v] of Object.entries(map)) {
+    if (!k || !v || typeof v !== "object") continue;
+    next[String(k).trim()] = {
+      input: Math.max(0, Number(v.input) || 0),
+      output: Math.max(0, Number(v.output) || 0),
+      ...(v.cacheRead !== undefined ? { cacheRead: Math.max(0, Number(v.cacheRead) || 0) } : {}),
+      ...(v.cacheWrite !== undefined ? { cacheWrite: Math.max(0, Number(v.cacheWrite) || 0) } : {}),
+    };
+  }
+  return next;
+}
+
+/** 分段单价计划快照：[{ effectiveFrom: 'YYYY-MM-DD', customPricing: { [model]: rate } }]，按日期升序、同日唯一 */
+export function normalizePricingSchedule(raw) {
+  if (!Array.isArray(raw)) return [];
+  const byDate = new Map();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const effectiveFrom = normalizeEffectiveDate(item.effectiveFrom);
+    if (!effectiveFrom) continue;
+    byDate.set(effectiveFrom, { effectiveFrom, customPricing: normalizeCustomPricingMap(item.customPricing) });
+  }
+  return [...byDate.values()].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+}
+
+/** 解析指定日期（YYYY-MM-DD）生效的 customPricing；无分段计划时直接返回当前 customPricing */
+export function resolveCustomPricingForDate(customPricing = {}, pricingSchedule = [], dateKey = "") {
+  const schedule = normalizePricingSchedule(pricingSchedule);
+  if (!schedule.length) return customPricing || {};
+  const day = normalizeEffectiveDate(dateKey) || (() => {
+    const d = new Date(), p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  })();
+  let matched = null;
+  for (const snap of schedule) {
+    if (snap.effectiveFrom <= day) matched = snap;
+    else break;
+  }
+  return matched ? matched.customPricing : {};
+}
+
+export function computeRecordCostUsd(
+  usage,
+  model,
+  { isLocalZeroCost = false, customPricing = {}, pricingSchedule = [], date = "", ts = "" } = {}
+) {
   if (isLocalZeroCost) return 0;
-  const rate = lookupModelRateUsd(model, customPricing);
+  let dateKey = date;
+  if (!dateKey && ts) {
+    const parsed = new Date(ts);
+    if (!Number.isNaN(parsed.getTime())) {
+      const p = (n) => String(n).padStart(2, "0");
+      dateKey = `${parsed.getFullYear()}-${p(parsed.getMonth() + 1)}-${p(parsed.getDate())}`;
+    } else {
+      dateKey = String(ts).slice(0, 10);
+    }
+  }
+  const activePricing = Array.isArray(pricingSchedule) && pricingSchedule.length
+    ? resolveCustomPricingForDate(customPricing, pricingSchedule, dateKey)
+    : customPricing;
+  const rate = lookupModelRateUsd(model, activePricing);
   const inputTokens = Math.max(0, Number(usage?.inputTokens) || 0);
   const outputTokens = Math.max(0, Number(usage?.outputTokens) || 0);
   const cachedTokens = Math.min(inputTokens, Math.max(0, Number(usage?.cachedTokens) || 0));

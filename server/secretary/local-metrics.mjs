@@ -82,11 +82,11 @@ export class LocalMetrics {
     return { sampledAt: Date.now(), costUsd: 0, inference: sample ? { ...sample } : null };
   }
 
-  begin(start) {
+  begin(start, { onFirstToken } = {}) {
     const sample = { id: ++this.#sequence, phase: "preparing", inputTokens: null, outputTokens: null,
-      tokensPerSecond: null, latencyMs: 0, peakRssBytes: null, rssBytes: null };
+      tokensPerSecond: null, latencyMs: 0, ttftMs: null, peakRssBytes: null, rssBytes: null };
     this.#active.add(sample);
-    let lastSent = -Infinity, timer, pending;
+    let lastSent = -Infinity, timer, pending, genStart = null, firstTokenNotified = false;
     const publish = (force = false) => {
       const now = performance.now();
       sample.latencyMs = Math.round(now - start);
@@ -105,6 +105,7 @@ export class LocalMetrics {
     publish(true);
     return {
       generating(inputTokens) {
+        genStart = performance.now();
         Object.assign(sample, { phase: "generating", inputTokens });
         publish(true);
         measure();
@@ -113,12 +114,23 @@ export class LocalMetrics {
       },
       progress(outputTokens, tokensPerSecond) {
         if (!Number.isSafeInteger(outputTokens) || outputTokens < 1) return;
-        const first = !sample.tokensPerSecond && tokensPerSecond != null;
+        let firstToken = false;
+        if (sample.ttftMs === null) {
+          const base = genStart ?? start;
+          sample.ttftMs = Math.max(0, Math.round(performance.now() - base));
+          firstToken = true;
+          if (!firstTokenNotified) {
+            firstTokenNotified = true;
+            onFirstToken?.(sample.ttftMs);
+          }
+        }
+        const firstRate = !sample.tokensPerSecond && tokensPerSecond != null;
         Object.assign(sample, { outputTokens, tokensPerSecond });
-        publish(first);
+        publish(firstToken || firstRate);
       },
       finish: async (phase, result) => {
-        const latencyMs = Math.round(performance.now() - start);
+        const now = performance.now();
+        const latencyMs = Math.round(now - start);
         clearInterval(timer);
         if (timer) await measure();
         sample.latencyMs = latencyMs;
@@ -126,6 +138,14 @@ export class LocalMetrics {
         if (result) {
           sample.tokensPerSecond = decodeRate(result.timings, result.tokens_predicted) ?? sample.tokensPerSecond;
           sample.outputTokens = result.tokens_predicted ?? sample.outputTokens;
+          if (sample.ttftMs === null) {
+            const promptMs = Number(result.timings?.prompt_ms);
+            if (Number.isFinite(promptMs) && promptMs >= 0) {
+              sample.ttftMs = Math.round(promptMs);
+            } else if (phase === "completed" && genStart !== null) {
+              sample.ttftMs = Math.max(0, Math.round(now - genStart));
+            }
+          }
         }
         this.#active.delete(sample);
         this.#last = sample;

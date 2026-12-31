@@ -1,14 +1,4 @@
-/**
- * web/console/flow-lines.js — ProjectShow 2.0 原生 SVG 跨三栏活体贝塞尔连线引擎（零依赖）
- *
- * 视觉协议：
- * - 左→中：任务树节点（[data-task-id]）→ 中栏运行态状态卡（[data-flow-card-in]）
- * - 中→右：状态卡（[data-flow-card-out]）→ 右栏对应的成果审批卡（[data-flow-review-target]）
- * - 中栏红弧：两个不同执行工作区改动了同一文件，独立于送审和越界状态。
- * - 五种生命态：dragging（拖拽实时橡皮筋）| working（流动脉冲）| alert（越界/故障红线）| review（待验收/聚焦流线）| idle_assigned（淡虚线绑定）
- * - 滚动越界钳制：当左栏或中栏滚动使锚点滚出可视区时，自动贴边钳制，不飞出容器
- */
-
+// 任务树 → 工作台 → 审批卡。虚拟行离屏后按逻辑位置贴边，折叠和筛选隐藏的行不连线。
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 export const LOOP_PULSE_STATES = {
@@ -282,6 +272,26 @@ export function createFlowLineEngine({
     const frag = document.createDocumentFragment();
     const hasFocus = Boolean(hoveredTaskId && visibleCardIds.has(hoveredTaskId));
 
+    function source(id) {
+      const row = shellEl.querySelector(`.task-row[data-task-id="${CSS.escape(id)}"]`);
+      if (isElementVisible(row)) {
+        const h = row.querySelector(".task-flow-handle");
+        return (isElementVisible(h) ? h : row).getBoundingClientRect();
+      }
+      const i = leftScrollEl?.taskOrder?.get(id);
+      if (i == null || !leftContainerRect?.height) return;
+      const layer = leftScrollEl.querySelector(".task-window")?.getBoundingClientRect();
+      if (layer) return { right:layer.right, top:layer.top+(i+.5)*layer.height/leftScrollEl.taskOrder.size, height:0 };
+    }
+    const mid = r => r.left+r.width/2;
+    function connect(link, a, b, x1, x2, from, to, focused, dimmed) {
+      const start = clampAnchorY(a,from,14), end = clampAnchorY(b,to,to===rightContainerRect ? 18 : 14);
+      drawCurveGroup(frag, {
+        ...link, focused, dimmed, x1:x1-shellRect.left, x2:x2-shellRect.left,
+        y1:start.y-shellRect.top, y2:end.y-shellRect.top,
+        clampedStart:!!start.clamped, clampedEnd:!!end.clamped,
+      });
+    }
     for (const link of descriptors) {
       const focused = hasFocus && (hoveredTaskId === link.taskId || hoveredTaskId === link.peerTaskId);
       const dimmed = hasFocus && !focused;
@@ -299,94 +309,21 @@ export function createFlowLineEngine({
           controlX: arc.controlX - shellRect.left,
         });
       } else if (link.kind === "left_to_center") {
-        const taskRow = shellEl.querySelector(`.task-row[data-task-id="${CSS.escape(link.taskId)}"]`);
-        const cardIn = cardInMap.get(link.taskId);
-        if (!isElementVisible(taskRow) || !cardIn) continue;
-
-        const handleEl = taskRow.querySelector(".task-flow-handle");
-        const srcRect = isElementVisible(handleEl) ? handleEl.getBoundingClientRect() : taskRow.getBoundingClientRect();
-        const dstRect = cardIn.getBoundingClientRect();
-
-        const srcY = clampAnchorY(srcRect, leftContainerRect, 14);
-        const dstY = clampAnchorY(dstRect, centerContainerRect, 14);
-
-        const x1 = srcRect.right - shellRect.left;
-        const y1 = srcY.y - shellRect.top;
-        const x2 = dstRect.left + dstRect.width / 2 - shellRect.left;
-        const y2 = dstY.y - shellRect.top;
-
-        drawCurveGroup(frag, {
-          x1,
-          y1,
-          x2,
-          y2,
-          state: link.state,
-          kind: link.kind,
-          taskId: link.taskId,
-          focused,
-          dimmed,
-          clampedStart: Boolean(srcY.clamped),
-          clampedEnd: Boolean(dstY.clamped),
-        });
+        const a = source(link.taskId), b = cardInMap.get(link.taskId)?.getBoundingClientRect();
+        if (a && b) connect(link,a,b,a.right,mid(b),leftContainerRect,centerContainerRect,focused,dimmed);
       } else if (link.kind === "center_to_right") {
-        const reviewTargetEl = reviewTargets.get(link.taskId);
-        const cardOut = cardOutMap.get(link.taskId);
-        if (!cardOut || !isElementVisible(reviewTargetEl)) continue;
-
-        const reviewAnchor = reviewTargetEl.querySelector(".review-flow-anchor") || reviewTargetEl;
-        const srcRect = cardOut.getBoundingClientRect();
-        const dstRect = reviewAnchor.getBoundingClientRect();
-
-        const srcY = clampAnchorY(srcRect, centerContainerRect, 14);
-        const dstY = clampAnchorY(dstRect, rightContainerRect, 18);
-
-        const x1 = srcRect.left + srcRect.width / 2 - shellRect.left;
-        const y1 = srcY.y - shellRect.top;
-        const x2 = (reviewAnchor === reviewTargetEl ? dstRect.left : dstRect.left + dstRect.width / 2) - shellRect.left;
-        const y2 = dstY.y - shellRect.top;
-
-        drawCurveGroup(frag, {
-          x1,
-          y1,
-          x2,
-          y2,
-          state: link.state,
-          kind: link.kind,
-          taskId: link.taskId,
-          focused,
-          dimmed,
-          clampedStart: Boolean(srcY.clamped),
-          clampedEnd: Boolean(dstY.clamped),
-        });
+        const target = reviewTargets.get(link.taskId), a = cardOutMap.get(link.taskId)?.getBoundingClientRect();
+        if (!a || !target) continue;
+        const anchor = target.querySelector(".review-flow-anchor"), b = (anchor || target).getBoundingClientRect();
+        connect(link,a,b,mid(a),anchor ? mid(b) : b.left,centerContainerRect,rightContainerRect,focused,dimmed);
       }
     }
 
-    // 拖拽派工实时橡皮筋连线（dragging 态）
-    if (dragState && dragState.taskId) {
-      const taskRow = shellEl.querySelector(`.task-row[data-task-id="${CSS.escape(dragState.taskId)}"]`);
-      if (isElementVisible(taskRow)) {
-        const handleEl = taskRow.querySelector(".task-flow-handle");
-        const srcRect = isElementVisible(handleEl) ? handleEl.getBoundingClientRect() : taskRow.getBoundingClientRect();
-        const srcY = clampAnchorY(srcRect, leftContainerRect, 14);
-        const x1 = srcRect.right - shellRect.left;
-        const y1 = srcY.y - shellRect.top;
-        const x2 = dragState.clientX - shellRect.left;
-        const y2 = dragState.clientY - shellRect.top;
-
-        drawCurveGroup(frag, {
-          x1,
-          y1,
-          x2,
-          y2,
-          state: dragState.overBoard ? "dragging_ready" : "dragging",
-          kind: "drag",
-          taskId: dragState.taskId,
-          focused: true,
-          dimmed: false,
-          clampedStart: Boolean(srcY.clamped),
-          clampedEnd: false,
-        });
-      }
+    if (dragState?.taskId) {
+      const a = source(dragState.taskId);
+      if (a) connect({
+        taskId:dragState.taskId, kind:"drag", state:dragState.overBoard ? "dragging_ready" : "dragging"
+      },a,{top:dragState.clientY,height:0},a.right,dragState.clientX,leftContainerRect,null,true,false);
     }
 
     // P4.3 验收合入正向完成脉冲（中→右）与打回返工逆向脉冲（右→中）
@@ -538,27 +475,18 @@ export function createFlowLineEngine({
 
   function bindObservers() {
     if (!shellEl) return;
-    const onScrollOrResize = () => scheduleRender();
-    window.addEventListener("resize", onScrollOrResize, { passive: true });
-    scrollTargets.push({ el: window, ev: "resize", fn: onScrollOrResize });
-
+    function listen(el, ev, fn = scheduleRender) {
+      if (!el) return;
+      el.addEventListener(ev, fn, { passive: true });
+      scrollTargets.push({ el, ev, fn });
+    }
+    listen(window, "resize");
     for (const sel of ["#task-tree-box", "#pane-left-tasks", "#panel-sidebar", "#worker-board-viewport", "#pane-right-inbox", "#panel-inspector", "#inbox-box"]) {
-      const el = shellEl.querySelector(sel);
-      if (el) {
-        el.addEventListener("scroll", onScrollOrResize, { passive: true });
-        scrollTargets.push({ el, ev: "scroll", fn: onScrollOrResize });
-      }
+      listen(shellEl.querySelector(sel), "scroll");
     }
-
     const boardEl = shellEl.querySelector("#worker-board");
-    if (boardEl) {
-      const onTransition = () => trackTransition(280);
-      const onTransitionEnd = () => scheduleRender();
-      boardEl.addEventListener("transitionstart", onTransition, { passive: true });
-      boardEl.addEventListener("transitionend", onTransitionEnd, { passive: true });
-      scrollTargets.push({ el: boardEl, ev: "transitionstart", fn: onTransition });
-      scrollTargets.push({ el: boardEl, ev: "transitionend", fn: onTransitionEnd });
-    }
+    listen(boardEl, "transitionstart", () => trackTransition(280));
+    listen(boardEl, "transitionend");
 
     if (typeof ResizeObserver === "function") {
       resizeObserver = new ResizeObserver(() => scheduleRender());

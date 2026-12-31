@@ -34,7 +34,7 @@ test("M2: 真实 mcp-tools/hook.mjs 子进程阻塞拦截（批准 exit 0 / 拒�
   function spawnHook(stdinPayload) {
     return new Promise((resolve) => {
       const child = spawn(process.execPath, [path.join(REPO_ROOT, "mcp-tools/hook.mjs"), "--url", baseUrl], {
-        env: { ...process.env, PROJECTSHOW_TOKEN: info.token },
+        env: { ...process.env, PROJECTSHOW_TOKEN: info.token, PROJECTSHOW_HOOK_TIMEOUT_MS: "8000" },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let out = "";
@@ -42,6 +42,17 @@ test("M2: 真实 mcp-tools/hook.mjs 子进程阻塞拦截（批准 exit 0 / 拒�
       child.on("close", (code) => resolve({ code, out: out.trim() }));
       child.stdin.end(JSON.stringify(stdinPayload));
     });
+  }
+
+  // 平台并发跑全量测试时子进程启动可能超过 120ms，先等请求入队再做决策。
+  async function waitForHook(requestId) {
+    const deadline = Date.now() + 5000;
+    do {
+      const { data } = await apiFetch(baseUrl, info.token, "GET", "/api/interactions");
+      if (data.pending.some(p => p.requestId === requestId)) return;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    } while (Date.now() < deadline);
+    assert.fail("未收到 hook 请求 " + requestId);
   }
 
   try {
@@ -52,10 +63,7 @@ test("M2: 真实 mcp-tools/hook.mjs 子进程阻塞拦截（批准 exit 0 / 拒�
       tool_name: "Bash",
       command: "npm test",
     });
-    await new Promise((r) => setTimeout(r, 120));
-    const pending1 = await apiFetch(baseUrl, info.token, "GET", "/api/interactions");
-    assert.equal(pending1.data.pending.some((p) => p.requestId === "req_real_hook_allow"), true);
-
+    await waitForHook("req_real_hook_allow");
     await apiFetch(baseUrl, info.token, "POST", "/api/interactions/req_real_hook_allow/resolve", {
       action: "allow_once",
     });
@@ -71,7 +79,7 @@ test("M2: 真实 mcp-tools/hook.mjs 子进程阻塞拦截（批准 exit 0 / 拒�
       command: "rm -rf /tmp/something",
       risk: "high",
     });
-    await new Promise((r) => setTimeout(r, 120));
+    await waitForHook("req_real_hook_deny");
     await apiFetch(baseUrl, info.token, "POST", "/api/interactions/req_real_hook_deny/resolve", {
       action: "deny",
     });
@@ -84,7 +92,7 @@ test("M2: 真实 mcp-tools/hook.mjs 子进程阻塞拦截（批准 exit 0 / 拒�
   }
 });
 
-test("M2: L3 独立守护进程退出不误杀 + 重启三路对账（存活保持 running / 死亡有改动回收 pending_review）", async () => {
+test("M2: L3 独立守护进程退出不误杀 + 重启三路对账（存活保持 running / 死亡有未提交改动继续监测）", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ps-m2-reconcile-"));
   const repoDir = path.join(tmpRoot, "repo");
   const dataDir = path.join(tmpRoot, "data");
@@ -140,7 +148,7 @@ test("M2: L3 独立守护进程退出不误杀 + 重启三路对账（存活保�
     await app2.stop();
   }
 
-  // 结束该后台子进程并在 worktree 写入真实交付文件，启动实例 #3 应自动回收为 pending_review
+  // 结束该后台子进程并在 worktree 写入真实交付文件，启动实例 #3 应恢复监测，不能把文件写入视为提交
   try { process.kill(spawnedPid, "SIGTERM"); } catch {}
   await new Promise((r) => setTimeout(r, 80));
   fs.writeFileSync(path.join(wtPath, "delivered.txt"), "done by worker\n");
@@ -149,7 +157,7 @@ test("M2: L3 独立守护进程退出不误杀 + 重启三路对账（存活保�
   const info3 = await app3.start();
   try {
     const rec3 = await apiFetch(`http://127.0.0.1:${info3.port}`, info3.token, "GET", "/api/reconciliation");
-    assert.equal(rec3.data.report[0].action, "recovered_pending_review");
+    assert.equal(rec3.data.report[0].action, "monitoring_commit");
   } finally {
     await app3.stop();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

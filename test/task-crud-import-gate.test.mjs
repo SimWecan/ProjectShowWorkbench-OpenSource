@@ -515,3 +515,25 @@ test("P4.4 新建任务拒绝非法状态和契约，失败的编辑与删除不
   const list = await api("GET", tasksPath);
   assert.deepEqual(list.data.tasks.map(t => [t.id, t.title]), [["keep", "修改后"], ["child", "child"]]);
 });
+
+test("替换工程树时列表与预览顺序一致，保留原任务引用且不影响其他工程", async t => {
+  const { a, b, orchestrator } = await isolatedProjects(t);
+  const group = { id: "phase", title: "阶段" };
+  const one = { id: "one", parentId: group.id, title: "第一项" };
+  const two = { id: "two", parentId: group.id, title: "第二项" };
+  for (const task of [group, two, one]) assert.equal((await a.add(task)).status, 201);
+  await b.add({ id: "other", title: "另一工程" });
+  const other = await b.list();
+  const original = orchestrator.listProjectTasks(a.id).tasks[1];
+  const order = [{ id: "new", title: "新增阶段" }, group, one, two];
+  const ids = tasks => tasks.map(task => task.id);
+  a.write("order.html", order);
+  assert.deepEqual(ids((await a.preview("order.html")).data.tasks), ids(order));
+  assert.deepEqual(ids(await a.list()), ["phase", "two", "one"]);
+  assert.equal((await a.load("order.html")).status, 200);
+  assert.deepEqual(ids(await a.list()), ids(order));
+  assert.equal((await a.refresh()).status, 200);
+  assert.deepEqual(ids(await a.list()), ids(order));
+  assert.equal(orchestrator.listProjectTasks(a.id).tasks[3], original);
+  assert.deepEqual(await b.list(), other);
+});

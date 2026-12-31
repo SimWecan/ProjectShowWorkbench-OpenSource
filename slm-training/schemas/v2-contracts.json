@@ -1,0 +1,803 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "2.3.0",
+  "description": "ProjectShow 内嵌小模型（Qwen3-1.7B）线上约束解码、Trace 落盘与训练导出共享的 8 套版本化 JSON Schema（含成员增减重算、右键节点外部难度派工推荐与合并冲突自动分诊处理）",
+  "contracts": {
+    "v2.dispatch_compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "taskType",
+        "estimatedComplexity",
+        "audienceMode",
+        "primary",
+        "alternative",
+        "needsUserConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.dispatch_compare"
+        },
+        "taskType": {
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing"
+          ]
+        },
+        "estimatedComplexity": {
+          "type": ["number", "null"],
+          "minimum": 0.1,
+          "maximum": 1
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "primary": {
+          "$ref": "#/$defs/dispatchOption"
+        },
+        "alternative": {
+          "$ref": "#/$defs/dispatchOption"
+        },
+        "needsUserConfirmation": {
+          "const": true
+        },
+        "safetyNotes": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "maxLength": 140
+          }
+        }
+      }
+    },
+    "v2.dock_router": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "route",
+        "audienceMode",
+        "reply",
+        "requiresConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.dock_router"
+        },
+        "route": {
+          "enum": [
+            "local_ui_or_task",
+            "status_or_advice",
+            "propose_dispatch_or_relay",
+            "channel_recovery",
+            "refuse_unsafe"
+          ]
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "reply": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "requiresConfirmation": {
+          "type": "boolean"
+        },
+        "proposedAction": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actionType": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "targetMemberId": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "thinkingLevel": {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "instructionSummary": {
+              "type": "string",
+              "maxLength": 240
+            }
+          }
+        }
+      }
+    },
+    "v2.handoff_digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "sourceChannel",
+        "targetChannel",
+        "goal",
+        "decisions",
+        "constraints",
+        "nextStepPrompt",
+        "verificationChecklist"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.handoff_digest"
+        },
+        "sourceChannel": {
+          "enum": [
+            "gui",
+            "cli",
+            "api"
+          ]
+        },
+        "targetChannel": {
+          "enum": [
+            "gui",
+            "cli",
+            "api"
+          ]
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "decisions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "maxLength": 140
+          }
+        },
+        "constraints": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "maxLength": 140
+          }
+        },
+        "nextStepPrompt": {
+          "type": "string",
+          "maxLength": 420
+        },
+        "verificationChecklist": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "v2.channel_recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "faultCategory",
+        "audienceMode",
+        "rootCauseSummary",
+        "options",
+        "needsUserConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.channel_recovery"
+        },
+        "faultCategory": {
+          "enum": [
+            "cli_auth_missing",
+            "gui_permission_or_lock",
+            "api_rate_limit",
+            "thrashing_fuse",
+            "worktree_conflict",
+            "timeout"
+          ]
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "rootCauseSummary": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "actionType",
+              "targetMemberId",
+              "thinkingLevel",
+              "reason"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 48
+              },
+              "actionType": {
+                "enum": [
+                  "switch_channel",
+                  "escalate_thinking",
+                  "switch_member",
+                  "pause_and_review"
+                ]
+              },
+              "targetMemberId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "thinkingLevel": {
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 140
+              }
+            }
+          }
+        },
+        "needsUserConfirmation": {
+          "const": true
+        }
+      }
+    },
+    "v2.review_adaptive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "audienceMode",
+        "verdict",
+        "headline",
+        "points",
+        "evidenceGrounded"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.review_adaptive"
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "verdict": {
+          "enum": [
+            "approve_ready",
+            "needs_rework",
+            "needs_evidence",
+            "blocked_by_risk"
+          ]
+        },
+        "headline": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 180
+          }
+        },
+        "evidenceGrounded": {
+          "type": "boolean"
+        },
+        "reworkDraft": {
+          "type": "string",
+          "maxLength": 240
+        }
+      }
+    },
+    "v2.pool_rebalance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "triggerEvent",
+        "audienceMode",
+        "deltaSummary",
+        "weightOverrides",
+        "reassignments",
+        "protectedQuotas",
+        "needsUserConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.pool_rebalance"
+        },
+        "triggerEvent": {
+          "enum": [
+            "member_removed",
+            "member_added",
+            "quota_expiring",
+            "quota_scarce",
+            "composite_rebalance",
+            "unmerged_branch_backlog"
+          ]
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "deltaSummary": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "weightOverrides": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "memberId",
+              "availability",
+              "effectiveWeight",
+              "policyTag",
+              "reason"
+            ],
+            "properties": {
+              "memberId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "availability": {
+                "enum": [
+                  "active",
+                  "disabled",
+                  "rate_limited",
+                  "newly_added"
+                ]
+              },
+              "effectiveWeight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "policyTag": {
+                "enum": [
+                  "zero_disabled",
+                  "expiry_boost",
+                  "scarcity_guard",
+                  "primary_takeover",
+                  "balanced_load",
+                  "newly_onboarded",
+                  "merge_drain_priority",
+                  "hold_until_merged"
+                ]
+              },
+              "maxConcurrentTasks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 160
+              }
+            }
+          }
+        },
+        "reassignments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "taskId",
+              "actionMode",
+              "previousMemberId",
+              "newMemberId",
+              "thinkingLevel",
+              "reason"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "actionMode": {
+                "enum": [
+                  "dispatch_new",
+                  "rebase_and_merge",
+                  "verify_and_recover",
+                  "defer_to_next_batch"
+                ]
+              },
+              "previousMemberId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              },
+              "newMemberId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "thinkingLevel": {
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 160
+              }
+            }
+          }
+        },
+        "protectedQuotas": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "memberId",
+              "rule",
+              "capTasks"
+            ],
+            "properties": {
+              "memberId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "rule": {
+                "type": "string",
+                "maxLength": 140
+              },
+              "capTasks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10
+              }
+            }
+          }
+        },
+        "needsUserConfirmation": {
+          "const": true
+        },
+        "safetyNotes": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "v2.node_dispatch_recommend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "difficultySource",
+        "taskDifficulty",
+        "taskDirection",
+        "scoringMode",
+        "audienceMode",
+        "recommended",
+        "alternative",
+        "fallbackApplied",
+        "needsUserConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.node_dispatch_recommend"
+        },
+        "taskId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "difficultySource": {
+          "enum": [
+            "external_tree",
+            "absent"
+          ]
+        },
+        "taskDifficulty": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0.1,
+          "maximum": 1
+        },
+        "taskDirection": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "planning",
+            "coding",
+            "refactor",
+            "debugging",
+            "review",
+            "research",
+            "ui_design",
+            "writing",
+            null
+          ]
+        },
+        "scoringMode": {
+          "enum": [
+            "difficulty_and_direction",
+            "weight_only_no_difficulty"
+          ]
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "recommended": {
+          "$ref": "#/$defs/dispatchOption"
+        },
+        "alternative": {
+          "$ref": "#/$defs/dispatchOption"
+        },
+        "fallbackApplied": {
+          "type": "boolean"
+        },
+        "needsUserConfirmation": {
+          "const": true
+        },
+        "safetyNotes": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "v2.merge_conflict_resolve": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "taskId",
+        "transactionId",
+        "conflictSeverity",
+        "strategy",
+        "audienceMode",
+        "summary",
+        "conflictFiles",
+        "toolPlan",
+        "recommendedMemberId",
+        "autoPublishAllowed",
+        "needsUserConfirmation"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "v2.merge_conflict_resolve"
+        },
+        "taskId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "transactionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "conflictSeverity": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "blocked_by_redaction_or_size"
+          ]
+        },
+        "strategy": {
+          "enum": [
+            "local_tool_resolve",
+            "delegate_member_rebase",
+            "manual_review_required"
+          ]
+        },
+        "audienceMode": {
+          "enum": [
+            "vibe",
+            "hybrid",
+            "pro_dev"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "conflictFiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "action",
+              "reason"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 180
+              },
+              "action": {
+                "enum": [
+                  "inspect_and_resolve",
+                  "delegate_rebase",
+                  "manual_only"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 140
+              }
+            }
+          }
+        },
+        "toolPlan": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tool",
+              "targetPath",
+              "purpose"
+            ],
+            "properties": {
+              "tool": {
+                "enum": [
+                  "merge.prepare",
+                  "merge.conflicts",
+                  "merge.resolve",
+                  "merge.verify"
+                ]
+              },
+              "targetPath": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 180
+              },
+              "purpose": {
+                "type": "string",
+                "maxLength": 140
+              }
+            }
+          }
+        },
+        "recommendedMemberId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "autoPublishAllowed": {
+          "const": false
+        },
+        "needsUserConfirmation": {
+          "const": true
+        },
+        "safetyNotes": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dispatchOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memberId",
+        "channel",
+        "thinkingLevel",
+        "relativeValueReason",
+        "refinedInstruction"
+      ],
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "channel": {
+          "enum": [
+            "gui",
+            "cli",
+            "api"
+          ]
+        },
+        "thinkingLevel": {
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "relativeValueReason": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "refinedInstruction": {
+          "type": "string",
+          "maxLength": 280
+        }
+      }
+    }
+  }
+}

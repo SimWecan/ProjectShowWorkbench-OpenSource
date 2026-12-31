@@ -9,6 +9,7 @@
  */
 
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,8 +33,73 @@ function execFileAsync(bin, args, options = {}) {
   });
 }
 
+export const GUI_IDLE_MS = 100_000;
+export const GUI_TOTAL_MS = 30 * 60_000;
+
+// The initial AX send has its own 90 s budget. The quiet period starts once
+// polling starts, while the hard deadline includes time spent sending.
+export async function waitWithGuiActivity(poll, {
+  signal, sample, isCurrent, startedAt = performance.now(),
+  idleMs = GUI_IDLE_MS, totalMs = GUI_TOTAL_MS, sampleMs = 2500,
+}) {
+  signal.throwIfAborted();
+  const stop = new AbortController();
+  const combined = AbortSignal.any([signal, stop.signal]);
+  const hardEnd = startedAt + Math.min(totalMs, GUI_TOTAL_MS);
+  let deadline = Math.min(hardEnd, performance.now() + idleMs);
+  let timer, tick, expired = false;
+  function expire() {
+    expired = true;
+    stop.abort();
+  }
+  function arm() {
+    clearTimeout(timer);
+    timer = setTimeout(expire, Math.max(0, Math.ceil(deadline - performance.now())));
+    timer.unref?.();
+  }
+  async function check() {
+    if (!isCurrent()) return stop.abort();
+    let active = false;
+    try { active = await sample(combined); } catch { /* no evidence */ }
+    if (combined.aborted) return;
+    if (!isCurrent()) return stop.abort();
+    const now = performance.now();
+    if (now >= deadline) return expire();
+    if (active) {
+      deadline = Math.min(hardEnd, now + idleMs);
+      arm();
+    }
+    tick = setTimeout(check, sampleMs);
+    tick.unref?.();
+  }
+
+  try {
+    if (deadline <= performance.now()) return null;
+    if (!isCurrent()) throw new DOMException("Stale GUI attempt", "AbortError");
+    arm();
+    // A stalled reader must not hold the delivery open past either deadline.
+    const interrupted = new Promise((_, reject) => {
+      combined.addEventListener("abort", () => reject(combined.reason), { once: true });
+    });
+    void check();
+    const result = await Promise.race([interrupted, poll(combined)]);
+    signal.throwIfAborted();
+    if (expired || performance.now() >= deadline) return null;
+    combined.throwIfAborted();
+    return result;
+  } catch (err) {
+    if (expired && !signal.aborted) return null;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(tick);
+    stop.abort();
+  }
+}
+
 function runAxHelperJson(flag, payload = null, { timeoutMs = 55_000, signal: externalSignal = null } = {}) {
   return new Promise((resolve) => {
+    if (externalSignal?.aborted) return resolve({ ok: false, aborted: true, error: "已停止" });
     if (!fs.existsSync(MAC_HOST_BIN)) {
       resolve({ ok: false, error: `未找到原生 macOS AX 桥接可执行体: ${MAC_HOST_BIN}` });
       return;
@@ -53,32 +119,37 @@ function runAxHelperJson(flag, payload = null, { timeoutMs = 55_000, signal: ext
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onAbort);
       resolve(res);
     };
 
-    const timer = setTimeout(() => {
-      try { child.kill("SIGTERM"); } catch {}
-      finish({ ok: false, timedOut: true, error: `无切窗 GUI 桥接超时 (>${Math.round(timeoutMs / 1000)}s)` });
-    }, timeoutMs);
-
-    const onAbort = () => {
+    let killTimer;
+    const terminate = result => {
       if (settled) return;
       try { child.kill("SIGTERM"); } catch {}
-      setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch {}
-      }, 1500).unref();
-      finish({ ok: false, aborted: true, error: "已停止" });
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill("SIGKILL"); } catch {}
+        }
+      }, 1500);
+      killTimer.unref();
+      finish(result);
     };
+    const timer = setTimeout(() => terminate({
+      ok: false, timedOut: true, error: "无切窗 GUI 桥接超时",
+    }), timeoutMs);
+    const onAbort = () => terminate({ ok: false, aborted: true, error: "已停止" });
     if (externalSignal) {
       if (externalSignal.aborted) onAbort();
       else externalSignal.addEventListener("abort", onAbort, { once: true });
     }
 
+    child.stdin.on("error", err => terminate({ ok: false, error: scrubSecrets(err.message) }));
     child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
     child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
     child.on("error", (err) => finish({ ok: false, error: scrubSecrets(err.message) }));
     child.on("close", () => {
-      try { externalSignal?.removeEventListener?.("abort", onAbort); } catch {}
+      clearTimeout(killTimer);
       const trimmed = stdout.trim();
       if (trimmed) {
         try {
@@ -229,6 +300,64 @@ export async function openAccessibilitySettings({ dryRun = false } = {}) {
   return { ok: false, detail: "仅 macOS 需要手动开启辅助功能权限" };
 }
 
+/** 写入图片到操作系统剪贴板（支持 macOS PNG/JPEG 与 Windows，失败时返回可优雅降级状态） */
+export function writeImageClipboard(
+  imagePath,
+  { dryRun = false, platform = process.platform, runner = spawnSync } = {}
+) {
+  const raw = String(imagePath || "").trim();
+  if (!raw) return { ok: false, degraded: true, error: "缺少图片路径" };
+  const absPath = path.resolve(raw);
+  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+    return { ok: false, degraded: true, error: `图片文件不存在: ${raw}` };
+  }
+  const ext = path.extname(absPath).toLowerCase();
+  const mimeMap = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+  const mime = mimeMap[ext];
+  if (!mime) {
+    return { ok: false, degraded: true, error: `剪贴板不支持的图片格式: ${ext || "未知"}` };
+  }
+  if (dryRun) {
+    return { ok: true, dryRun: true, degraded: false, staged: "image_clipboard", imagePath: absPath, mime };
+  }
+  if (platform === "darwin") {
+    const asType = ext === ".jpg" || ext === ".jpeg" ? "JPEG picture" : "«class PNGf»";
+    const script = `on run argv\nset the clipboard to (read (POSIX file (item 1 of argv)) as ${asType})\nend run`;
+    const r = runner("osascript", ["-e", script, "--", absPath], { encoding: "utf8", timeout: 3000 });
+    if (r?.status === 0) return { ok: true, degraded: false, staged: "image_clipboard", imagePath: absPath, mime };
+    return { ok: false, degraded: true, error: scrubSecrets(r?.stderr || r?.error?.message || "写入 macOS 图片剪贴板失败") };
+  }
+  if (platform === "win32") {
+    const ps = "Add-Type -AssemblyName System.Windows.Forms; $img=[System.Drawing.Image]::FromFile($env:PS_CLIP_IMG); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()";
+    const r = runner("powershell", ["-NoProfile", "-STA", "-Command", ps], {
+      encoding: "utf8",
+      timeout: 3500,
+      env: { ...process.env, PS_CLIP_IMG: absPath },
+    });
+    if (r?.status === 0) return { ok: true, degraded: false, staged: "image_clipboard", imagePath: absPath, mime };
+    return { ok: false, degraded: true, error: scrubSecrets(r?.stderr || r?.error?.message || "写入 Windows 图片剪贴板失败") };
+  }
+  return { ok: false, degraded: true, error: `当前平台 (${platform}) 暂不支持系统图片剪贴板，已降级为路径引用` };
+}
+
+function collectGuiImagePaths({ imagePaths = [], handoffBundle = null, cwd = "" } = {}) {
+  const out = [];
+  const push = (p) => {
+    const clean = String(p || "").trim();
+    if (!clean) return;
+    const resolved = cwd && !path.isAbsolute(clean) ? path.resolve(cwd, clean) : clean;
+    if (!out.includes(resolved)) out.push(resolved);
+  };
+  for (const p of Array.isArray(imagePaths) ? imagePaths : []) push(p?.path || p?.relPath || p);
+  if (handoffBundle?.visualArtifacts) {
+    const vis = handoffBundle.visualArtifacts;
+    push(vis.annotatedImage?.relPath || vis.annotatedImage?.path);
+    push(vis.maskImage?.relPath || vis.maskImage?.path);
+    push(vis.originalImage?.relPath || vis.originalImage?.path);
+  }
+  return out;
+}
+
 /** 写入操作系统剪贴板 */
 export function writeSystemClipboard(text) {
   const safeText = scrubSecrets(String(text || ""));
@@ -335,8 +464,14 @@ const EXACT_CHROME_LINES = new Set([
   "Agent said",
   "ChatGPT said:",
   "进阶",
+  "极致",
   "长思考",
 ]);
+
+// AX exposes window chrome together with conversation text. Queue banners
+// can be stable for minutes while no message has reached the agent yet.
+const QUEUED_LINE = /^(?:message queued\b|sends after background work finishes\b|消息已(?:排队|加入队列)|后台工作结束后发送|正在重新连接|reconnecting\b)/i;
+const MODEL_LABEL = /^(K\d+(?:\.\d+)?(?:\s+(?:Pro|Mini|Flash))?|DeepSeek-[A-Za-z0-9.-]+|GPT-[A-Za-z0-9.-]+(?:\s+Astra)?|Gemini\s+[0-9.]+(?:\s+Pro|\s+Flash)?)$/i;
 
 const TRANSIENT_PROGRESS_LINE_RE =
   /^(?:(?:正在|已开始|继续)?(?:思考|深度思考|分析|搜索|联网搜索|读取|查找|检索|执行|运行|调用工具|工具调用|生成|撰写|处理|加载|准备|等待|连接|推理|规划|编译|测试)(?:[^\n]{0,24}?)(?:中)?(?:\.{2,3}|…)?|(?:thinking|searching|analyzing|reading|generating|working|running|executing|loading|preparing|waiting|calling\s+tool|agent\s+working|reasoning|planning)(?:\s+[^\n]{0,32})?(?:\.{2,3}|…)?|(?:thought|worked|searched)\s+for\s+\d+(?:\.\d+)?\s*[smhd]?)$/i;
@@ -480,13 +615,13 @@ export function cleanGuiReplyText(rawText, { prompt = "" } = {}) {
     if (/^[·•….\-_=|~*+/\s]+$/.test(line)) continue;
 
     // 7. 跳过已知客户端按钮、进行中状态与免责声明行
-    if (EXACT_CHROME_LINES.has(line)) continue;
+    if (EXACT_CHROME_LINES.has(line) || /^Conversation: /i.test(line)) continue;
 
     kept.push(line);
   }
 
   // 8. 清理尾部独立模型标签（如 Kimi 尾部 "K3.1 Pro" / "K2.5"）
-  while (kept.length > 1 && /^(K\d+(?:\.\d+)?(?:\s+Pro|\s+Mini)?|DeepSeek-[A-Za-z0-9.-]+|GPT-[A-Za-z0-9.-]+|Gemini\s+[0-9.]+(?:\s+Pro|\s+Flash)?)$/i.test(kept[kept.length - 1])) {
+  while (kept.length && MODEL_LABEL.test(kept[kept.length - 1])) {
     kept.pop();
   }
 
@@ -509,6 +644,11 @@ export function evaluateGuiReplyCompletion(
   { prompt = "", delivery = null, streamingActive = false, stableMs = null } = {}
 ) {
   const cleanedText = cleanGuiReplyText(rawText, { prompt });
+
+  if (cleanedText.split("\n").some(line => QUEUED_LINE.test(line))) {
+    return { isTaskCompleted: false, isMeaningful: false, isInProgress: true,
+      reason: "queued_or_reconnecting", confidence: 0, cleanedText: "" };
+  }
 
   // 1. 净化后为空
   if (!cleanedText) {
@@ -662,7 +802,7 @@ export function evaluateGuiReplyCompletion(
 /**
  * 无切窗后台读取指定桌面 GUI 窗口中的最新对话文本（经任务结束有效内容判定过滤）
  */
-export async function readLatestFromGuiClient(member, { maxBlocks = 20, prompt = "", dryRun = false } = {}) {
+export async function readLatestFromGuiClient(member, { maxBlocks = 20, prompt = "", dryRun = false, signal } = {}) {
   const started = Date.now();
   const info = inspectGuiApp(member?.launchTarget || member?.name);
   if (!info.exists) {
@@ -686,7 +826,7 @@ export async function readLatestFromGuiClient(member, { maxBlocks = 20, prompt =
   const ax = await runAxHelperJson(
     "--ax-read",
     { bundleId: info.bundleId, appPath: info.appPath, maxBlocks },
-    { timeoutMs: 12_000 }
+    { timeoutMs: 12_000, signal }
   );
   if (!ax.ok) {
     return {
@@ -718,10 +858,21 @@ export async function readLatestFromGuiClient(member, { maxBlocks = 20, prompt =
  */
 export async function pushToGuiClient(
   member,
-  { prompt, autoSend = true, waitForReply = true, dryRun = false, timeoutMs = 50_000, signal = null } = {}
+  {
+    prompt,
+    autoSend = true,
+    waitForReply = true,
+    dryRun = false,
+    timeoutMs = 50_000,
+    signal = null,
+    imagePaths = [],
+    handoffBundle = null,
+    cwd = "",
+    clipboardRunner = null,
+  } = {}
 ) {
   const started = Date.now();
-  const safePrompt = scrubSecrets(String(prompt || "").trim());
+  let safePrompt = scrubSecrets(String(prompt || "").trim());
   if (!safePrompt) {
     return { ok: false, error: "推送内容不能为空", latencyMs: Date.now() - started };
   }
@@ -733,6 +884,42 @@ export async function pushToGuiClient(
       error: `未在本机找到目标桌面 GUI 应用：${member?.launchTarget || member?.name}`,
       latencyMs: Date.now() - started,
     };
+  }
+
+  // 多模态图片剪贴板粘贴预处理：优先将主图片写入系统图片剪贴板，失败时优雅降级为路径引用
+  const allImages = collectGuiImagePaths({ imagePaths, handoffBundle, cwd: cwd || handoffBundle?.projectRoot || "" });
+  let imageClipboard = null;
+  if (allImages.length) {
+    const primaryImage = allImages[0];
+    const additionalImages = allImages.slice(1);
+    const clipRes = writeImageClipboard(primaryImage, {
+      dryRun: Boolean(dryRun && !clipboardRunner),
+      runner: clipboardRunner || spawnSync,
+    });
+    if (clipRes.ok) {
+      imageClipboard = {
+        attempted: true,
+        ok: true,
+        degraded: false,
+        primaryImage,
+        additionalImages,
+        mime: clipRes.mime,
+      };
+      if (additionalImages.length) {
+        safePrompt = `${safePrompt}\n\n[其余视觉附件路径：${additionalImages.join(" , ")}]`;
+      }
+    } else {
+      imageClipboard = {
+        attempted: true,
+        ok: false,
+        degraded: true,
+        primaryImage,
+        additionalImages,
+        reason: clipRes.error || "图片剪贴板暂不可用",
+        fallbackPaths: allImages,
+      };
+      safePrompt = `${safePrompt}\n\n[图片剪贴板粘贴已优雅降级为路径引用：${allImages.join(" , ")}]`;
+    }
   }
 
   if (dryRun) {
@@ -752,6 +939,7 @@ export async function pushToGuiClient(
       appPath: info.appPath,
       needsAccessibility: false,
       readyPrompt: safePrompt,
+      ...(imageClipboard ? { imageClipboard } : {}),
       latencyMs: Date.now() - started,
       reply: dryReply,
       completionCheck: autoSend
@@ -770,7 +958,8 @@ export async function pushToGuiClient(
         prompt: safePrompt,
         autoSend: Boolean(autoSend),
         waitForReply: Boolean(autoSend && waitForReply),
-        replyTimeoutMs: Math.max(10_000, timeoutMs - 5000),
+        // 预留至少 12s 给真实粘贴与多手段核验发送阶段，避免 Node 硬超时先于 Swift 返回而误杀桥进程
+        replyTimeoutMs: Math.max(10_000, timeoutMs - 12_000),
       },
       { timeoutMs, signal }
     );
@@ -850,6 +1039,7 @@ export async function pushToGuiClient(
       silent: true,
       suppressed: false,
       channel: "gui_bridge",
+      timedOut: ax.timedOut === true,
       delivery: ax.needsAccessibility ? "needs_accessibility" : "ax_failed",
       appName: info.appName || member.name,
       bundleId: info.bundleId,
@@ -876,5 +1066,678 @@ export async function pushToGuiClient(
     readyPrompt: safePrompt,
     latencyMs: Date.now() - started,
     reply: `当前目标 (${member.name}) 暂不支持无切窗 AX 双向读写，已将对话写入剪贴板，可按需切窗粘贴。`,
+  };
+}
+
+// ============================================================================
+// 多窗口会话桥（独立二进制 dist/ax-session-bridge，不改主 App 签名）
+// 按 memberId 隔离的「开窗+注入 Prompt」临界区互斥锁 + 独立窗口句柄/短任务锚点双绑定：
+// 同 memberId 的开窗与注入严格串行、注入完成立即释放以支持多窗口并发推理；不同 memberId 互不阻塞。
+// ============================================================================
+
+const AX_SESSION_BRIDGE_BIN = path.join(REPO_ROOT, "dist", "ax-session-bridge");
+const AX_SESSION_BRIDGE_SRC = path.join(REPO_ROOT, "hosts", "mac", "AxSessionBridge.swift");
+const guiMemberInputChains = new Map();
+const guiMemberLockMeta = new Map();
+const guiAttemptBindings = new Map();
+let sessionBridgeBuildAttempted = false;
+
+function normalizeMemberLockKey(memberId) {
+  return String(memberId || "").trim() || "__global__";
+}
+
+function sanitizeShortAnchorToken(raw, fallback = "x") {
+  const s = String(raw || "").trim().replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return s || fallback;
+}
+
+/** 构造短任务锚点（默认 [PS:#taskId-runId]），用于窗口与会话内容双校验防串台 */
+export function formatShortTaskAnchor({ taskId, runId = "r1", attemptId = "", includeAttempt = false } = {}) {
+  const tid = sanitizeShortAnchorToken(taskId, "task");
+  const rid = sanitizeShortAnchorToken(runId, "r1");
+  if (includeAttempt && attemptId) {
+    const aid = sanitizeShortAnchorToken(attemptId, "").slice(0, 8);
+    if (aid) return `[PS:#${tid}-${rid}:${aid}]`;
+  }
+  return `[PS:#${tid}-${rid}]`;
+}
+
+/** 将短任务锚点幂等嵌入 Prompt 头部（已包含时不重复追加） */
+export function injectShortAnchorIntoPrompt(prompt, shortAnchor) {
+  const text = String(prompt || "");
+  const anchor = String(shortAnchor || "").trim();
+  if (!anchor || text.includes(anchor)) return text;
+  return `${anchor}\n${text}`;
+}
+
+/** 回读与续发双校验：同时校验 windowHandle 与短任务锚点/会话锚点，防跨窗口串台 */
+export function verifyGuiWindowBinding({
+  expectedHandle = "",
+  actualHandle = "",
+  expectedAnchor = "",
+  expectedShortAnchor = "",
+  actualAnchor = "",
+  actualShortAnchor = "",
+  text = "",
+  detached = false,
+} = {}) {
+  if (detached) {
+    return {
+      ok: false,
+      detached: true,
+      windowDetached: true,
+      abortedSafely: true,
+      errorCode: "window_detached",
+      error: "绑定窗口已意外关闭（window_detached），已安全中止且未访问其他窗口",
+    };
+  }
+  const expH = String(expectedHandle || "").trim();
+  const actH = String(actualHandle || "").trim();
+  if (expH && actH && expH !== actH) {
+    return {
+      ok: false,
+      crossTalkBlocked: true,
+      mismatch: "window_handle",
+      errorCode: "window_handle_mismatch",
+      expectedHandle: expH,
+      actualHandle: actH,
+      error: `窗口句柄校验失败（期望 ${expH}，实际 ${actH}），已阻断串台`,
+    };
+  }
+  const expectedAnchors = [String(expectedAnchor || "").trim(), String(expectedShortAnchor || "").trim()].filter(Boolean);
+  const actualAnchors = [String(actualAnchor || "").trim(), String(actualShortAnchor || "").trim()].filter(Boolean);
+  if (expectedAnchors.length && actualAnchors.length) {
+    const matched = expectedAnchors.some(ea => actualAnchors.some(aa => aa === ea || aa.includes(ea) || ea.includes(aa)));
+    if (!matched) {
+      return {
+        ok: false,
+        crossTalkBlocked: true,
+        mismatch: "session_anchor",
+        errorCode: "session_anchor_mismatch",
+        expectedAnchors,
+        actualAnchors,
+        error: `任务锚点校验失败（期望 ${expectedAnchors.join(" / ")}，实际 ${actualAnchors.join(" / ")}），已阻断串台`,
+      };
+    }
+  }
+  if (expectedAnchors.length && !actualAnchors.length && text) {
+    const raw = String(text);
+    const inText = expectedAnchors.some(ea => raw.includes(ea));
+    if (!inText && expH && !actH) {
+      return {
+        ok: false,
+        crossTalkBlocked: true,
+        mismatch: "session_anchor",
+        errorCode: "session_anchor_mismatch",
+        expectedAnchors,
+        error: "回读内容缺少任务锚点且无窗口句柄证据，已阻断潜在串台",
+      };
+    }
+  }
+  return { ok: true, dualVerified: Boolean(expH ? actH === expH : true) };
+}
+
+/** 按 memberId 隔离的临界区串行互斥锁（仅锁住「开窗+注入 Prompt」，完成后立即释放） */
+export function withGuiMemberInputLock(memberId, fn) {
+  const key = normalizeMemberLockKey(memberId);
+  let meta = guiMemberLockMeta.get(key);
+  if (!meta) {
+    meta = { locked: false, pending: 0, maxConcurrent: 0, inFlight: 0 };
+    guiMemberLockMeta.set(key, meta);
+  }
+  meta.pending += 1;
+  const prev = guiMemberInputChains.get(key) || Promise.resolve();
+  const run = prev.then(
+    () => execute(),
+    () => execute()
+  );
+  async function execute() {
+    meta.locked = true;
+    meta.inFlight += 1;
+    if (meta.inFlight > meta.maxConcurrent) meta.maxConcurrent = meta.inFlight;
+    try {
+      return await fn();
+    } finally {
+      meta.inFlight -= 1;
+      meta.locked = meta.inFlight > 0;
+      meta.pending = Math.max(0, meta.pending - 1);
+    }
+  }
+  const tail = run.then(
+    () => { if (guiMemberInputChains.get(key) === tail) guiMemberInputChains.delete(key); },
+    () => { if (guiMemberInputChains.get(key) === tail) guiMemberInputChains.delete(key); }
+  );
+  guiMemberInputChains.set(key, tail);
+  return run;
+}
+
+export function getGuiMemberLockState(memberId) {
+  const meta = guiMemberLockMeta.get(normalizeMemberLockKey(memberId));
+  return meta ? { ...meta } : { locked: false, pending: 0, maxConcurrent: 0, inFlight: 0 };
+}
+
+/** 全局/按成员输入互斥锁（兼容既有 withGuiInputLock(fn) 调用，亦支持传入 { memberId }） */
+export function withGuiInputLock(fn, { memberId = "" } = {}) {
+  return withGuiMemberInputLock(memberId || "__global__", fn);
+}
+
+function attemptBindingKey({ attemptId = "", taskId = "", runId = "", sessionAnchor = "" } = {}) {
+  if (attemptId) return `att:${attemptId}`;
+  if (taskId) return `task:${taskId}:${runId || "r1"}`;
+  if (sessionAnchor) return `anc:${sessionAnchor}`;
+  return "";
+}
+
+export function getGuiAttemptBinding(query) {
+  if (typeof query === "string") {
+    const direct = guiAttemptBindings.get(query) || guiAttemptBindings.get(`att:${query}`);
+    if (direct) return { ...direct };
+    for (const b of guiAttemptBindings.values()) {
+      if (b.sessionAnchor === query || b.shortAnchor === query || b.windowHandle === query || b.taskId === query) return { ...b };
+    }
+    return null;
+  }
+  const key = attemptBindingKey(query || {});
+  if (key && guiAttemptBindings.has(key)) return { ...guiAttemptBindings.get(key) };
+  if (query?.sessionAnchor) {
+    for (const b of guiAttemptBindings.values()) {
+      if (b.sessionAnchor === query.sessionAnchor || (query.shortAnchor && b.shortAnchor === query.shortAnchor)) return { ...b };
+    }
+  }
+  return null;
+}
+
+export function listGuiAttemptBindings(memberId = "") {
+  const mid = String(memberId || "").trim();
+  return [...guiAttemptBindings.values()]
+    .filter(b => !mid || b.memberId === mid)
+    .map(b => ({ ...b }));
+}
+
+export function clearGuiAttemptBinding(query) {
+  if (!query) {
+    guiAttemptBindings.clear();
+    return;
+  }
+  if (typeof query === "string") {
+    guiAttemptBindings.delete(query);
+    guiAttemptBindings.delete(`att:${query}`);
+    for (const [k, b] of guiAttemptBindings.entries()) {
+      if (b.taskId === query || b.sessionAnchor === query || b.windowHandle === query) guiAttemptBindings.delete(k);
+    }
+    return;
+  }
+  const key = attemptBindingKey(query);
+  if (key) guiAttemptBindings.delete(key);
+}
+
+function defaultMemberLockPath(memberLockKey) {
+  const digest = crypto.createHash("sha256").update(String(memberLockKey || "default")).digest("hex").slice(0, 12);
+  return `/tmp/projectshow-ax-session-${digest}.lock`;
+}
+
+function resolveSessionBridgeBin() {
+  const envBin = String(process.env.PROJECTSHOW_AX_SESSION_BRIDGE_BIN || "").trim();
+  if (envBin) {
+    return { bin: envBin, ready: fs.existsSync(envBin) && fs.statSync(envBin).isFile(), fromEnv: true };
+  }
+  if (fs.existsSync(AX_SESSION_BRIDGE_BIN)) {
+    return { bin: AX_SESSION_BRIDGE_BIN, ready: true, fromEnv: false };
+  }
+  if (process.platform === "darwin" && !sessionBridgeBuildAttempted && fs.existsSync(AX_SESSION_BRIDGE_SRC)) {
+    sessionBridgeBuildAttempted = true;
+    const tmpBin = `${AX_SESSION_BRIDGE_BIN}.build.${process.pid}.${Date.now()}`;
+    try {
+      execFileSync("swiftc", ["-O", "-swift-version", "5", "-parse-as-library", AX_SESSION_BRIDGE_SRC, "-o", tmpBin], {
+        timeout: 90_000, stdio: "pipe",
+      });
+      execFileSync("codesign", ["--force", "--sign", "-", tmpBin], { timeout: 15_000, stdio: "pipe" });
+      fs.chmodSync(tmpBin, 0o755);
+      fs.renameSync(tmpBin, AX_SESSION_BRIDGE_BIN);
+    } catch {
+      try { fs.rmSync(tmpBin, { force: true }); } catch {}
+    }
+    if (fs.existsSync(AX_SESSION_BRIDGE_BIN)) return { bin: AX_SESSION_BRIDGE_BIN, ready: true, fromEnv: false };
+  }
+  return { bin: AX_SESSION_BRIDGE_BIN, ready: false, fromEnv: false };
+}
+
+function runSessionBridgeJson(flag, payload, { bin, timeoutMs = 60_000, signal: externalSignal = null } = {}) {
+  return new Promise((resolve) => {
+    if (externalSignal?.aborted) return resolve({ ok: false, aborted: true, error: "已停止" });
+    if (!bin || !fs.existsSync(bin)) {
+      resolve({ ok: false, errorCode: "session_bridge_missing", error: `未找到独立会话桥可执行文件: ${bin || AX_SESSION_BRIDGE_BIN}` });
+      return;
+    }
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    let child;
+    try {
+      child = spawn(bin, [flag], { stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      resolve({ ok: false, error: scrubSecrets(`无法拉起独立会话桥: ${err?.message || err}`) });
+      return;
+    }
+
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onAbort);
+      resolve(res);
+    };
+
+    let killTimer;
+    const terminate = result => {
+      if (settled) return;
+      try { child.kill("SIGTERM"); } catch {}
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill("SIGKILL"); } catch {}
+        }
+      }, 1500);
+      killTimer.unref?.();
+      finish(result);
+    };
+
+    const timer = setTimeout(() => terminate({ ok: false, timedOut: true, errorCode: "bridge_timeout", error: "独立会话桥调用超时" }), timeoutMs);
+    timer.unref?.();
+    const onAbort = () => terminate({ ok: false, aborted: true, error: "已停止" });
+    if (externalSignal) {
+      if (externalSignal.aborted) onAbort();
+      else externalSignal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    child.stdin.on("error", err => terminate({ ok: false, error: scrubSecrets(err.message) }));
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("error", (err) => finish({ ok: false, error: scrubSecrets(err.message) }));
+    child.on("close", () => {
+      if (killTimer) clearTimeout(killTimer);
+      const trimmed = stdout.trim();
+      if (trimmed) {
+        try { finish(JSON.parse(trimmed)); return; } catch {}
+        const lines = trimmed.split(/\r?\n/).filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try { finish(JSON.parse(lines[i])); return; } catch {}
+        }
+      }
+      finish({ ok: false, error: scrubSecrets(stderr.trim() || "独立会话桥未返回有效 JSON") });
+    });
+
+    child.stdin.end(JSON.stringify(payload || {}));
+  });
+}
+
+/**
+ * 在指定 GUI 客户端创建/绑定会话窗口并注入发送（按 memberId 加临界区互斥锁，发完立即释放以支持多窗口并发推理）
+ */
+export async function pushToGuiSessionWindow(
+  member,
+  {
+    prompt,
+    autoSend = true,
+    windowMode = "new",
+    sessionAnchor = "",
+    shortAnchor = "",
+    windowHandle = "",
+    memberId = "",
+    taskId = "",
+    runId = "",
+    attemptId = "",
+    pipelineId = null,
+    requireDualCheck = true,
+    timeoutMs = 90_000,
+    newWindowTimeoutMs = 12_000,
+    dryRun = false,
+    signal = null,
+    bridgeRunner = null,
+  } = {}
+) {
+  const started = Date.now();
+  const rawPrompt = scrubSecrets(String(prompt || ""));
+  if (!rawPrompt.trim()) return { ok: false, errorCode: "empty_prompt", error: "推送内容不能为空" };
+
+  const effectiveMemberId = String(memberId || member?.id || "").trim();
+  const computedShortAnchor = String(shortAnchor || "").trim() ||
+    (taskId ? formatShortTaskAnchor({ taskId, runId: runId || "r1" }) : "");
+  const anchor = String(sessionAnchor || "").trim() || computedShortAnchor || `PS-RUN:adhoc:${crypto.randomUUID()}`;
+  const safePrompt = computedShortAnchor ? injectShortAnchorIntoPrompt(rawPrompt, computedShortAnchor) : rawPrompt;
+  const bindingKey = attemptBindingKey({ attemptId, taskId, runId, sessionAnchor: anchor });
+  const priorBinding = bindingKey ? guiAttemptBindings.get(bindingKey) || null : null;
+  const expectedHandle = String(windowHandle || (windowMode === "anchor" ? priorBinding?.windowHandle : "") || "").trim();
+
+  const info = bridgeRunner
+    ? { exists: true, appPath: String(member?.launchTarget || ""), appName: member?.name || "MockGUI", bundleId: member?.bundleId || "mock.gui", isUrlScheme: false }
+    : inspectGuiApp(member?.launchTarget || member?.name);
+  if (!info.exists || info.isUrlScheme) {
+    return {
+      ok: false, delivery: "ax_failed", errorCode: "app_not_found",
+      error: `未在本机找到支持窗口定位的桌面 GUI 应用：${member?.launchTarget || member?.name}`,
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  const memberLockKey = effectiveMemberId || info.bundleId || info.appPath || member?.name || "__global__";
+
+  if (dryRun) {
+    const dryHandle = expectedHandle || `dry:${memberLockKey}:${taskId || anchor}`;
+    if (bindingKey) {
+      guiAttemptBindings.set(bindingKey, {
+        key: bindingKey, memberId: memberLockKey, taskId: taskId || null, runId: runId || null,
+        attemptId: attemptId || null, pipelineId, windowHandle: dryHandle, windowTitle: `${info.appName} (dryRun)`,
+        sessionAnchor: anchor, shortAnchor: computedShortAnchor || null, status: "active",
+        boundAt: new Date().toISOString(),
+      });
+    }
+    return {
+      ok: true, dryRun: true, silent: true, suppressed: false, channel: "gui_bridge",
+      delivery: autoSend ? "ax_sent_pending_reply" : "ax_pasted_only",
+      autoSend: Boolean(autoSend), windowMode, sessionAnchor: anchor, anchorText: anchor,
+      shortAnchor: computedShortAnchor || null, windowHandle: dryHandle, dualVerified: true,
+      memberId: memberLockKey, taskId: taskId || null, runId: runId || null, attemptId: attemptId || null, pipelineId,
+      appName: info.appName || member.name, bundleId: info.bundleId, appPath: info.appPath,
+      readyPrompt: safePrompt, latencyMs: Date.now() - started,
+    };
+  }
+
+  let resolved = { bin: "", ready: true };
+  if (!bridgeRunner) {
+    resolved = resolveSessionBridgeBin();
+    if (!resolved.ready) {
+      return {
+        ok: false, delivery: "ax_failed", errorCode: "session_bridge_missing",
+        readyPrompt: safePrompt, sessionAnchor: anchor, shortAnchor: computedShortAnchor || null,
+        error: "未找到独立会话桥 dist/ax-session-bridge（可运行 bash hosts/mac/build-session-bridge.sh 编译），未写入现有窗口",
+      };
+    }
+  }
+
+  const envLockPath = String(process.env.PROJECTSHOW_AX_SESSION_LOCK_PATH || "").trim();
+  const lockPath = envLockPath || defaultMemberLockPath(memberLockKey);
+  const invoke = bridgeRunner || ((flag, payload, opts) => runSessionBridgeJson(flag, payload, opts));
+
+  const res = await withGuiMemberInputLock(memberLockKey, () => invoke("--session-chat", {
+    bundleId: info.bundleId,
+    appPath: info.appPath,
+    prompt: safePrompt,
+    autoSend: Boolean(autoSend),
+    windowMode,
+    sessionAnchor: anchor,
+    ...(computedShortAnchor ? { shortAnchor: computedShortAnchor } : {}),
+    ...(expectedHandle ? { windowHandle: expectedHandle } : {}),
+    requireDualCheck: Boolean(requireDualCheck),
+    newWindowTimeoutMs,
+    lockPath,
+  }, {
+    bin: resolved.bin,
+    timeoutMs: Math.max(timeoutMs, newWindowTimeoutMs + 45_000),
+    signal,
+  }));
+
+  const returnedHandle = String(res.windowHandle || "").trim();
+  const isDetachedErr =
+    res.errorCode === "window_detached" ||
+    Boolean(res.windowDetached) ||
+    (Boolean(expectedHandle) && (res.errorCode === "window_not_found" || Boolean(res.windowLost)));
+
+  if (!res.ok) {
+    if (isDetachedErr && bindingKey && guiAttemptBindings.has(bindingKey)) {
+      const b = guiAttemptBindings.get(bindingKey);
+      b.status = "window_detached";
+      b.detachedAt = new Date().toISOString();
+    }
+    const effectiveErrorCode = isDetachedErr
+      ? (expectedHandle || res.errorCode === "window_detached" ? "window_detached" : (res.errorCode || "window_not_found"))
+      : (res.errorCode || null);
+    return {
+      ok: false,
+      silent: res.silent !== false,
+      channel: "gui_bridge",
+      delivery: isDetachedErr ? "window_detached" : (res.delivery || "ax_failed"),
+      autoSend: Boolean(autoSend),
+      windowMode: res.windowMode || windowMode,
+      sessionAnchor: res.anchorText || res.sessionAnchor || anchor,
+      shortAnchor: res.shortAnchor || computedShortAnchor || null,
+      windowHandle: returnedHandle || expectedHandle || null,
+      windowTitle: res.windowTitle || "",
+      sendMethod: res.sendMethod || null,
+      windowCreateMethod: res.windowCreateMethod || null,
+      supportsMultiWindowConcurrent: res.supportsMultiWindowConcurrent,
+      appName: info.appName || member.name,
+      bundleId: info.bundleId,
+      appPath: info.appPath,
+      needsAccessibility: Boolean(res.needsAccessibility),
+      readyPrompt: safePrompt,
+      errorCode: effectiveErrorCode,
+      ...(isDetachedErr ? { detached: true, windowDetached: true, windowLost: true, abortedSafely: true } : {}),
+      ...(res.windowLost ? { windowLost: true } : {}),
+      ...(res.crossTalkBlocked ? { crossTalkBlocked: true } : {}),
+      timedOut: res.timedOut === true,
+      latencyMs: res.latencyMs || (Date.now() - started),
+      error: scrubSecrets(res.error || (isDetachedErr ? "目标会话窗口已关闭（window_detached），已安全中止" : "会话窗口派工失败")),
+    };
+  }
+
+  // 续发态做 JS 侧兜底双校验（句柄与锚点）
+  if (requireDualCheck && windowMode === "anchor") {
+    const check = verifyGuiWindowBinding({
+      expectedHandle,
+      actualHandle: returnedHandle,
+      expectedAnchor: anchor,
+      expectedShortAnchor: computedShortAnchor,
+      actualAnchor: res.anchorText || res.sessionAnchor || "",
+      actualShortAnchor: res.shortAnchor || "",
+    });
+    if (!check.ok) {
+      return {
+        ok: false,
+        silent: true,
+        channel: "gui_bridge",
+        delivery: check.errorCode,
+        autoSend: Boolean(autoSend),
+        windowMode,
+        sessionAnchor: anchor,
+        shortAnchor: computedShortAnchor || null,
+        windowHandle: returnedHandle || expectedHandle || null,
+        errorCode: check.errorCode,
+        crossTalkBlocked: Boolean(check.crossTalkBlocked),
+        abortedSafely: true,
+        readyPrompt: safePrompt,
+        latencyMs: res.latencyMs || (Date.now() - started),
+        error: check.error,
+      };
+    }
+  }
+
+  const boundHandle = returnedHandle || expectedHandle || null;
+  if (bindingKey) {
+    guiAttemptBindings.set(bindingKey, {
+      key: bindingKey,
+      memberId: memberLockKey,
+      taskId: taskId || null,
+      runId: runId || null,
+      attemptId: attemptId || null,
+      pipelineId,
+      windowHandle: boundHandle,
+      windowTitle: res.windowTitle || "",
+      sessionAnchor: res.anchorText || res.sessionAnchor || anchor,
+      shortAnchor: res.shortAnchor || computedShortAnchor || null,
+      status: "active",
+      boundAt: new Date().toISOString(),
+    });
+  }
+
+  return {
+    ok: true,
+    silent: res.silent !== false,
+    channel: "gui_bridge",
+    delivery: res.delivery || "ax_sent_pending_reply",
+    autoSend: Boolean(autoSend),
+    windowMode: res.windowMode || windowMode,
+    sessionAnchor: res.anchorText || res.sessionAnchor || anchor,
+    shortAnchor: res.shortAnchor || computedShortAnchor || null,
+    windowHandle: boundHandle,
+    dualVerified: Boolean(res.dualVerified ?? (boundHandle && (computedShortAnchor || anchor))),
+    memberId: memberLockKey,
+    taskId: taskId || null,
+    runId: runId || null,
+    attemptId: attemptId || null,
+    pipelineId,
+    windowTitle: res.windowTitle || "",
+    sendMethod: res.sendMethod || null,
+    windowCreateMethod: res.windowCreateMethod || null,
+    supportsMultiWindowConcurrent: res.supportsMultiWindowConcurrent,
+    appName: info.appName || member.name,
+    bundleId: info.bundleId,
+    appPath: info.appPath,
+    needsAccessibility: Boolean(res.needsAccessibility),
+    readyPrompt: safePrompt,
+    errorCode: null,
+    timedOut: false,
+    latencyMs: res.latencyMs || (Date.now() - started),
+  };
+}
+
+/**
+ * 只读提取指定会话窗口回复（锁外并发执行；支持窗口句柄 + 短任务锚点双校验，窗口意外关闭时标记 window_detached 安全中止）
+ */
+export async function readLatestFromGuiClientSession(
+  member,
+  {
+    sessionAnchor = "",
+    shortAnchor = "",
+    windowHandle = "",
+    attemptId = "",
+    taskId = "",
+    runId = "",
+    requireDualCheck = true,
+    allowPrimaryFallback = false,
+    maxBlocks = 24,
+    prompt = "",
+    dryRun = false,
+    signal = null,
+    bridgeRunner = null,
+  } = {}
+) {
+  const started = Date.now();
+  const bindingKey = attemptBindingKey({ attemptId, taskId, runId, sessionAnchor });
+  const stored = bindingKey ? guiAttemptBindings.get(bindingKey) || null : getGuiAttemptBinding({ sessionAnchor, shortAnchor });
+  const anchor = String(sessionAnchor || stored?.sessionAnchor || "").trim();
+  const effectiveShortAnchor = String(shortAnchor || stored?.shortAnchor || (taskId ? formatShortTaskAnchor({ taskId, runId: runId || "r1" }) : "")).trim();
+  const effectiveHandle = String(windowHandle || stored?.windowHandle || "").trim();
+
+  if (!anchor && !effectiveShortAnchor) {
+    return { ok: false, errorCode: "missing_anchor", error: "sessionAnchor 或 shortAnchor 不能为空" };
+  }
+  const info = bridgeRunner
+    ? { exists: true, appPath: String(member?.launchTarget || ""), appName: member?.name || "MockGUI", bundleId: member?.bundleId || "mock.gui", isUrlScheme: false }
+    : inspectGuiApp(member?.launchTarget || member?.name);
+  if (!info.exists) {
+    return { ok: false, errorCode: "app_not_found", error: `未在本机找到桌面应用：${member?.launchTarget || member?.name}` };
+  }
+  if (dryRun) {
+    const dryText = `[dryRun] 已从会话窗口锚点 ${effectiveShortAnchor || anchor} 读取 ${member.name} 的完成回复。`;
+    const completionCheck = evaluateGuiReplyCompletion(dryText, { prompt, delivery: "ax_read" });
+    return {
+      ok: true, dryRun: true, silent: true, suppressed: !completionCheck.isTaskCompleted,
+      text: completionCheck.isTaskCompleted ? completionCheck.cleanedText : "",
+      completionCheck, blockCount: 1, anchorText: anchor, shortAnchor: effectiveShortAnchor || null,
+      windowHandle: effectiveHandle || null, dualVerified: true, latencyMs: Date.now() - started,
+    };
+  }
+
+  let resolved = { bin: "", ready: true };
+  if (!bridgeRunner) {
+    resolved = resolveSessionBridgeBin();
+    if (!resolved.ready) {
+      return { ok: false, errorCode: "session_bridge_missing", error: "未找到独立会话桥 dist/ax-session-bridge" };
+    }
+  }
+
+  const invoke = bridgeRunner || ((flag, payload, opts) => runSessionBridgeJson(flag, payload, opts));
+  const ax = await invoke("--session-read", {
+    bundleId: info.bundleId,
+    appPath: info.appPath,
+    sessionAnchor: anchor,
+    ...(effectiveShortAnchor ? { shortAnchor: effectiveShortAnchor } : {}),
+    ...(effectiveHandle ? { windowHandle: effectiveHandle } : {}),
+    requireDualCheck: Boolean(requireDualCheck),
+    maxBlocks,
+    allowPrimaryFallback: Boolean(allowPrimaryFallback),
+  }, { bin: resolved.bin, timeoutMs: 15_000, signal });
+
+  if (!ax.ok) {
+    const isDetached =
+      ax.errorCode === "window_detached" ||
+      Boolean(ax.windowDetached) ||
+      ax.errorCode === "window_not_found" ||
+      Boolean(ax.windowLost);
+    if (isDetached && stored) {
+      stored.status = "window_detached";
+      stored.detachedAt = new Date().toISOString();
+    }
+    const finalErrorCode = isDetached
+      ? (effectiveHandle || ax.errorCode === "window_detached" ? "window_detached" : (ax.errorCode || "window_not_found"))
+      : (ax.errorCode || null);
+    return {
+      ok: false,
+      windowLost: isDetached,
+      ...(isDetached ? { detached: true, windowDetached: true, abortedSafely: true } : {}),
+      ...(ax.crossTalkBlocked ? { crossTalkBlocked: true } : {}),
+      errorCode: finalErrorCode,
+      windowHandle: effectiveHandle || null,
+      anchorText: anchor,
+      shortAnchor: effectiveShortAnchor || null,
+      needsAccessibility: Boolean(ax.needsAccessibility),
+      error: scrubSecrets(ax.error || (isDetached ? "绑定窗口已关闭（window_detached），已安全中止回读" : "读取会话窗口文本失败")),
+      latencyMs: ax.latencyMs || (Date.now() - started),
+    };
+  }
+
+  if (requireDualCheck) {
+    const check = verifyGuiWindowBinding({
+      expectedHandle: effectiveHandle,
+      actualHandle: ax.windowHandle || "",
+      expectedAnchor: anchor,
+      expectedShortAnchor: effectiveShortAnchor,
+      actualAnchor: ax.anchorText || "",
+      actualShortAnchor: ax.shortAnchor || "",
+      text: ax.text || "",
+    });
+    if (!check.ok) {
+      return {
+        ok: false,
+        crossTalkBlocked: Boolean(check.crossTalkBlocked),
+        abortedSafely: true,
+        errorCode: check.errorCode,
+        windowHandle: ax.windowHandle || effectiveHandle || null,
+        anchorText: anchor,
+        shortAnchor: effectiveShortAnchor || null,
+        error: check.error,
+        latencyMs: ax.latencyMs || (Date.now() - started),
+      };
+    }
+  }
+
+  const completionCheck = evaluateGuiReplyCompletion(ax.text || "", {
+    prompt,
+    delivery: "ax_read",
+    streamingActive: Boolean(ax.streamingActive),
+  });
+  return {
+    ok: true,
+    silent: true,
+    suppressed: !completionCheck.isTaskCompleted,
+    text: completionCheck.isTaskCompleted ? completionCheck.cleanedText : "",
+    completionCheck,
+    blockCount: ax.blockCount || 0,
+    windowTitle: ax.windowTitle || "",
+    windowHandle: ax.windowHandle || effectiveHandle || null,
+    anchorText: anchor,
+    shortAnchor: ax.shortAnchor || effectiveShortAnchor || null,
+    dualVerified: Boolean(ax.dualVerified ?? true),
+    latencyMs: ax.latencyMs || (Date.now() - started),
   };
 }

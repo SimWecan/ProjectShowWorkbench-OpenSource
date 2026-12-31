@@ -87,6 +87,8 @@ test("P4.1–P4.3 接管任务送审、验证失败打回、通过后合入方�
   assert.equal(buildReworkPayload({ reason: " " }).ok, false);
   assert.equal(buildReworkPayload({ reason: " 补测试 " }).reason, "补测试");
   review.lastVerify.allPassed = true;
+  assert.equal(summarizeReviewState(review).verdict, "caution");
+  review.lastVerify = { allPassed: true, passedCount: 1, totalCount: 1 };
   assert.equal(summarizeReviewState(review).verdict, "approve");
   for (const [event, mode, direction] of [
     ["task.rejected_rework", "rework_return", "reverse"], ["task.merged", "merge_complete", "forward"],

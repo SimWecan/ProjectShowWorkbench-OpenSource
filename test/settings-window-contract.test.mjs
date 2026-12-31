@@ -4,9 +4,11 @@ import fs from "node:fs";
 
 import { createPreRouter } from "../server/secretary/pre-router.mjs";
 import { detectExplicitTeaching } from "../server/secretary/memory.mjs";
+import { formatShortcutLabel, eventToShortcutCombo, quotaTip, QUOTA_LBL } from "../web/console/member-and-shortcuts.js";
 
 const html = fs.readFileSync(new URL("../web/console.html", import.meta.url), "utf8");
 const js = fs.readFileSync(new URL("../web/console/main.js", import.meta.url), "utf8");
+const memberShortcutsJs = fs.readFileSync(new URL("../web/console/member-and-shortcuts.js", import.meta.url), "utf8");
 
 test("设置和客户端窗口采用固定计算尺寸与独立滚动区", () => {
   assert.match(html, /\.settings-modal\s*\{[^}]*width:\s*min\(760px,\s*94vw\);[^}]*height:\s*min\(720px,\s*88vh\);/s);
@@ -56,7 +58,49 @@ test("客户端弹窗高于设置且 Escape 分支先于设置", () => {
   const memberEscape = js.indexOf('if (e.key === "Escape" && modal?.classList.contains("open"))');
   const settingsEscape = js.indexOf('if (e.key === "Escape" && settingsModal?.classList.contains("open"))');
   assert.ok(memberEscape >= 0 && settingsEscape > memberEscape);
+  assert.match(js, /import\("\/web\/console\/member-and-shortcuts\.js"\)/);
+  assert.match(js, /createMemberAndShortcuts\(/);
   assert.match(js, /function closeMemberModal\(\)/);
-  assert.match(js, /memberReturnFocus\?\.focus\(\)/);
-  assert.match(js, /document\.getElementById\("f-name"\)\?\.focus\(\)/);
+  assert.match(memberShortcutsJs, /function closeMemberModal\(\)/);
+  assert.match(memberShortcutsJs, /memberReturnFocus\?\.focus\(\)/);
+  assert.match(memberShortcutsJs, /document\.getElementById\("f-name"\)\?\.focus\(\)/);
+});
+
+test("member-and-shortcuts 纯函数：快捷键格式化、组合键解析与额度提示", () => {
+  assert.equal(formatShortcutLabel("Mod+Shift+I", true), "⌘⇧I");
+  assert.equal(formatShortcutLabel("Mod+Alt+Comma", false), "Ctrl+Alt+,");
+  assert.equal(formatShortcutLabel(""), "未设置");
+  assert.equal(eventToShortcutCombo({ metaKey: true, shiftKey: true, code: "KeyI", key: "I" }), "Mod+Shift+I");
+  assert.equal(eventToShortcutCombo({ ctrlKey: true, code: "Comma", key: "," }), "Mod+Comma");
+  assert.equal(eventToShortcutCombo({ metaKey: true, key: "Meta" }), null);
+  assert.equal(eventToShortcutCombo({ key: "a" }), null);
+  assert.equal(QUOTA_LBL.tight, "紧张");
+  assert.match(quotaTip({}), /点击录入实时额度/);
+  assert.match(quotaTip({ quotaFeedback: { status: "tight", label: "紧张" } }), /实时额度：紧张/);
+});
+
+test("T99 设置窗口整合新手引导重开/分步重温/重置入口，并保留既有双模式引导按钮", () => {
+  const onboardingJs = fs.readFileSync(new URL("../web/console/onboarding-tour.js", import.meta.url), "utf8");
+  const onboardingCss = fs.readFileSync(new URL("../web/console/onboarding-tour.css", import.meta.url), "utf8");
+
+  // 保留既有 T28 双模式引导入口
+  assert.match(html, /id="btn-reopen-profile-guide"/);
+
+  // 新增设置页新手引导卡片与 4 步分步重温入口
+  assert.match(html, /id="settings-onboarding-section"/);
+  assert.match(html, /id="settings-onboarding-status"/);
+  assert.match(html, /id="btn-onboarding-reopen-all"[^>]*>重新开启新手引导（完整 4 步）<\/button>/);
+  assert.match(html, /id="btn-onboarding-reset"[^>]*>重置引导进度<\/button>/);
+  for (const stepId of ["import_project", "configure_channels", "seed_tree_import", "dispatch_agent"]) {
+    assert.ok(html.includes(`data-onboard-revisit="${stepId}"`), `设置页缺少分步重温按钮 ${stepId}`);
+  }
+
+  // main.js 与 onboarding-tour.js 接线
+  assert.match(js, /onboardingTour\?\.bindSettings\(closeSettingsModal\)/);
+  assert.match(js, /onboardingTour\?\.refreshStatus\(\)/);
+  assert.match(onboardingJs, /function bindSettings\(/);
+  assert.match(onboardingJs, /async function resetProgress\(/);
+  assert.match(onboardingJs, /function syncSettingsUi\(/);
+  assert.ok(onboardingCss.includes(".ps-onboard-settings-badge"));
+  assert.ok(onboardingCss.includes(".ps-onboard-revisit-grid"));
 });

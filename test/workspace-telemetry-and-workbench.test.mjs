@@ -329,17 +329,20 @@ test("P3.3 中栏待机只保留实时任务和告警，显式查看不变更任
 test("P3.3 拖入中栏只展开详情，审批中心常驻，派工保留独立按钮", () => {
   const html = fs.readFileSync("web/console.html", "utf8");
   const js = fs.readFileSync("web/console/main.js", "utf8");
+  const interactionsJs = fs.readFileSync("web/console/task-interactions.js", "utf8");
   const board = fs.readFileSync("web/console/worker-board.js", "utf8");
   assert.doesNotMatch(html, /pane-right-contract|contract-box|data-right-tab|worker-quick-chip/);
   assert.match(html, /class="pane-body" id="pane-right-inbox"/);
   assert.match(html, /id="approval-heading"/);
-  assert.doesNotMatch(board + js, /quick-dispatch|dispatchTaskToWorkbench|onDispatchTask/);
-  const gestures = js.slice(js.indexOf("function attachTaskRowGestures"), js.indexOf("function closeDragGhost"));
+  assert.doesNotMatch(board + js + interactionsJs, /quick-dispatch|dispatchTaskToWorkbench|onDispatchTask/);
+  assert.match(js, /import\("\/web\/console\/task-interactions\.js"\)/);
+  assert.match(js, /createTaskInteractions\(/);
+  const gestures = interactionsJs.slice(interactionsJs.indexOf("function attachTaskRowGestures"), interactionsJs.indexOf("function closeDragGhost"));
   assert.match(gestures, /if \(!g.longPressed\)/);
   assert.match(gestures, /"pointercancel", cancelTaskGesture/);
   assert.match(gestures, /if \(overBoard\) \{\s+showTaskDetails\(task.id\)/);
   assert.doesNotMatch(gestures, /assign-and-dispatch|transition|api\("POST"/);
-  assert.match(js, /function buildTaskDetails[\s\S]+buildExecutorEditor\(cur\)[\s\S]+assign-and-dispatch/);
+  assert.match(interactionsJs, /function buildTaskDetails[\s\S]+buildExecutorEditor\(cur\)[\s\S]+assign-and-dispatch/);
   assert.match(board, /buildTaskDetails\(task\)/);
 });
 
@@ -596,9 +599,11 @@ test("Approval info routes from middle workbench card click to upper-right Appro
   const mainJs = fs.readFileSync(path.resolve("web/console/main.js"), "utf8");
   const consoleHtml = fs.readFileSync(path.resolve("web/console.html"), "utf8");
 
-  // 1. Middle-pane buildTaskDetails must NOT contain approval or merge buttons.
-  const buildDetailsMatch = mainJs.match(/function buildTaskDetails\(cur\)[\s\S]*?\n  \}/);
-  assert.ok(buildDetailsMatch, "buildTaskDetails(cur) must exist in main.js");
+  // 1. Middle-pane buildTaskDetails (delegated to task-interactions.js) must NOT contain approval or merge buttons.
+  assert.match(mainJs, /function buildTaskDetails\(cur\)\s*\{\s*return taskInteractions\?\.buildTaskDetails\(cur\);\s*\}/, "main.js must keep thin buildTaskDetails proxy");
+  const interactionsJs = fs.readFileSync(path.resolve("web/console/task-interactions.js"), "utf8");
+  const buildDetailsMatch = interactionsJs.match(/function buildTaskDetails\(cur\)[\s\S]*?\n\}/);
+  assert.ok(buildDetailsMatch, "buildTaskDetails(cur) must exist in task-interactions.js");
   assert.doesNotMatch(buildDetailsMatch[0], /\/merge\b/, "middle-pane buildTaskDetails must not render merge approval controls");
   assert.doesNotMatch(buildDetailsMatch[0], /\/approve\b/, "middle-pane buildTaskDetails must not render approve controls");
   assert.doesNotMatch(buildDetailsMatch[0], /用户确认合并/, "middle-pane buildTaskDetails must not render merge button label");
@@ -619,9 +624,12 @@ test("Approval info routes from middle workbench card click to upper-right Appro
   assert.match(onSelectMatch[0], /renderInbox\(\)/, "onSelectTask must refresh right approval center");
   assert.match(onSelectMatch[0], /pane-right-inbox/, "onSelectTask must scroll upper-right approval center");
 
-  // 4. renderInbox renders focused task approval card + merge/approve controls + prioritizes matching interactions.
-  const renderInboxMatch = mainJs.match(/function renderInbox\(\)[\s\S]*?\n  async function refreshFiles/);
-  assert.ok(renderInboxMatch, "renderInbox must exist in main.js");
+  // 4. main.js delegates renderInbox to inbox-panel.js, which renders focused task approval card + merge/approve controls + prioritizes matching interactions.
+  assert.match(mainJs, /import\("\/web\/console\/inbox-panel\.js"\)/, "main.js must load inbox-panel.js");
+  assert.match(mainJs, /function renderInbox\(\)\s*\{\s*inboxPanel\?\.renderInbox\(\);\s*\}/, "main.js must keep thin renderInbox proxy");
+  const inboxJs = fs.readFileSync(path.resolve("web/console/inbox-panel.js"), "utf8");
+  const renderInboxMatch = inboxJs.match(/function renderInbox\(\)[\s\S]*?\n  return \{/);
+  assert.ok(renderInboxMatch, "renderInbox must exist in inbox-panel.js");
   assert.match(renderInboxMatch[0], /inbox-task-approval/, "renderInbox must render focused task approval card");
   assert.match(renderInboxMatch[0], /\/merge\b/, "renderInbox must host user merge confirmation control");
   assert.match(renderInboxMatch[0], /\/approve\b/, "renderInbox must host approve completion control");

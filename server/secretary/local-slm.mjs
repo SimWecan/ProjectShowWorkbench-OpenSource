@@ -7,75 +7,55 @@ import { scrubSecrets } from "../core/protocol.mjs";
 import { LocalMetrics, readCompletion, readModelRss } from "./local-metrics.mjs";
 import { SecretaryProvider } from "./provider.mjs";
 import { conforms } from "./plan-schema.mjs";
+import {
+  CONTEXT_LIMIT_TOKENS,
+  DEFAULT_INPUT_BUDGET_TOKENS,
+  DEGRADED_INPUT_BUDGET_TOKENS,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  buildProtectedCompactContext,
+  compressFor4KBudget,
+  computeOutputBudget,
+} from "./context-budget.mjs";
+import {
+  LocalRuntimeGuard,
+  DEFAULT_RSS_HARD_LIMIT_BYTES,
+  DEFAULT_RSS_SOFT_LIMIT_BYTES,
+  DEFAULT_TTFT_TARGET_MS,
+} from "./runtime-guard.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const MODEL = "projectshow-qwen3";
-const INPUT = 2500;
-const CONTEXT = 4096;
+const INPUT = DEFAULT_INPUT_BUDGET_TOKENS;
+const CONTEXT = CONTEXT_LIMIT_TOKENS;
 const DEFAULT_IDLE_SECONDS = 1800; // 30min 低强度常驻窗口，避免频繁冷启动卡顿
 const DEFAULT_STANDBY_AFTER_MS = 20_000; // 推理结束后 20s 无新请求自动切入「低强度待命」
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 240_000; // 4min 降频保活心跳（极轻单 token 探测，不占推理槽位）
-const DEFAULT_RSS_LIMIT_BYTES = 2_000_000_000; // 2GB 硬护栏，超限立即暂停保活释放内存
-const safeText = value => value.replaceAll("<|", "< |").replaceAll("</data_context>", "＜/data_context＞");
+const DEFAULT_RSS_LIMIT_BYTES = DEFAULT_RSS_HARD_LIMIT_BYTES; // 2GB 硬护栏，超限立即暂停保活释放内存
 const failure = message => Object.assign(new Error(message), { statusCode: 503 });
+
+export {
+  CONTEXT_LIMIT_TOKENS,
+  DEFAULT_INPUT_BUDGET_TOKENS,
+  DEGRADED_INPUT_BUDGET_TOKENS,
+  buildProtectedCompactContext,
+};
 
 // Tokenize the final chat template, then pass those exact IDs to /completion.
 // Never slice a rendered prompt: this would drop role delimiters and the request.
-export async function fitLocalInput({ systemPrompt, localInput, messages, structuredInput }, encode) {
-  if (structuredInput) {
-    // A partial diff or JSON document cannot serve as evidence.
-    const tokens = await encode([{ role: "system", content: systemPrompt }, ...messages]);
-    if (tokens.length > INPUT) throw failure("技能输入超过 2500 token，请缩小证据范围");
-    return { tokens, clipped: false };
-  }
-  const { request, context, memory } = localInput ?? {
-    request: messages.at(-1).content, context: {}, memory: "",
-  };
-  const compact = {
-    delegationMode: context.delegationMode, workMode: context.workMode,
-    tokenLedger: context.tokenLedger,
-    project: context.project?.name, selectedTaskId: context.selectedTaskId,
-    availableMembers: context.availableMembers?.map(m => m.name),
-    activeTaskTreeBranch: context.activeTaskTreeBranch?.slice(0, 1),
-  };
-  const system = systemPrompt + "\n不要逐字复述输入或重复句子。只使用已列出的成员。无需派工时用 directAnswer 回答，suggestedMember 为空，steps 为空。仅支持 ui.focus_panel，非导航请求 uiActions 为空。";
-  const render = async (snapshot, notes, text) => {
-    const data = scrubSecrets(JSON.stringify(snapshot));
-    const content = "<data_context>\n" + safeText(data + "\n" + notes) +
-      "\n</data_context>\n用户请求：" + safeText(text);
-    return encode([{ role: "system", content: system }, { role: "user", content }]);
-  };
-  const chars = Array.from(request);
-  const shortened = n => chars.slice(0, Math.ceil(n / 2)).join("") +
-    "\n[中间内容已裁剪]\n" + chars.slice(chars.length - Math.floor(n / 2)).join("");
-  // Limit oversized material before asking the tokenizer to process it.
-  const initial = chars.length > 12000 ? shortened(12000) : request;
-  const full = JSON.stringify(context).length < 32000;
-  if (full) {
-    const tokens = await render(context, memory, initial);
-    if (tokens.length <= INPUT) return { tokens, clipped: initial !== request };
-  }
-  const reduced = await render(compact, "", initial);
-  if (reduced.length <= INPUT) return { tokens: reduced, clipped: true };
-  let low = 0, high = Math.min(chars.length, 12000), best;
-  while (low <= high) {
-    const n = Math.floor((low + high) / 2);
-    const tokens = await render(compact, "", shortened(n));
-    if (tokens.length <= INPUT) { best = tokens; low = n + 1; }
-    else high = n - 1;
-  }
-  if (!best || low <= 1) throw failure("本地秘书必要上下文超出输入预算");
-  return { tokens: best, clipped: true, requestClipped: true };
+export async function fitLocalInput(options, encode) {
+  return compressFor4KBudget(options, encode);
 }
 
 export class LocalSlmProvider extends SecretaryProvider {
   #starting;
+  #switching = false;
+  #lora = { mode: "unknown", degraded: false };
   #metrics;
+  #guard;
   #keepaliveTimer = null;
   #lastActivityAt = 0;
   #lastKeepaliveAt = 0;
   #keepalivePings = 0;
-  #rssGuardTriggered = false;
   #disposed = false;
   #readRss;
   constructor({
@@ -86,8 +66,13 @@ export class LocalSlmProvider extends SecretaryProvider {
     standbyAfterMs = Number(process.env.PROJECTSHOW_SLM_STANDBY_MS || DEFAULT_STANDBY_AFTER_MS),
     keepaliveIntervalMs = Number(process.env.PROJECTSHOW_SLM_KEEPALIVE_MS || DEFAULT_KEEPALIVE_INTERVAL_MS),
     rssLimitBytes = Number(process.env.PROJECTSHOW_SLM_RSS_LIMIT_BYTES || DEFAULT_RSS_LIMIT_BYTES),
+    rssSoftLimitBytes = Number(process.env.PROJECTSHOW_SLM_RSS_SOFT_LIMIT_BYTES || DEFAULT_RSS_SOFT_LIMIT_BYTES),
+    ttftTargetMs = Number(process.env.PROJECTSHOW_SLM_TTFT_TARGET_MS || DEFAULT_TTFT_TARGET_MS),
+    ttftAbortMs = Number(process.env.PROJECTSHOW_SLM_TTFT_ABORT_MS || 0),
+    degradedInputBudget = Number(process.env.PROJECTSHOW_SLM_DEGRADED_INPUT_BUDGET || DEGRADED_INPUT_BUDGET_TOKENS),
     keepaliveEnabled = process.env.PROJECTSHOW_SLM_KEEPALIVE !== "0",
     kvCacheType = process.env.PROJECTSHOW_SLM_KV_TYPE || "q8_0",
+    loraPath = process.env.PROJECTSHOW_SLM_LORA || "",
     readRss = readModelRss,
   }) {
     super("local");
@@ -97,6 +82,8 @@ export class LocalSlmProvider extends SecretaryProvider {
     this.dir = path.join(fs.realpathSync(dataDir), "local-slm");
     this.#readRss = readRss;
     this.#metrics = new LocalMetrics(this.dir, onMetrics, readRss);
+    this.loraPath = loraPath;
+    this.baseMarker = path.join(this.dir, ".lora-base");
     this.keyPath = path.join(this.dir, ".api-key");
     this.idleSeconds = Number.isFinite(idleSeconds) && idleSeconds > 0 ? Math.round(idleSeconds) : DEFAULT_IDLE_SECONDS;
     this.standbyAfterMs = Number.isFinite(standbyAfterMs) && standbyAfterMs >= 0 ? standbyAfterMs : DEFAULT_STANDBY_AFTER_MS;
@@ -104,6 +91,15 @@ export class LocalSlmProvider extends SecretaryProvider {
       ? keepaliveIntervalMs
       : DEFAULT_KEEPALIVE_INTERVAL_MS;
     this.rssLimitBytes = Number.isFinite(rssLimitBytes) && rssLimitBytes > 0 ? rssLimitBytes : DEFAULT_RSS_LIMIT_BYTES;
+    this.#guard = new LocalRuntimeGuard({
+      rssHardLimitBytes: this.rssLimitBytes,
+      rssSoftLimitBytes,
+      ttftTargetMs,
+      ttftAbortMs,
+      defaultInputBudget: INPUT,
+      degradedInputBudget,
+      defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+    });
     this.keepaliveEnabled = Boolean(keepaliveEnabled);
     this.kvCacheType = /^(?:f16|q8_0|q4_0)$/.test(String(kvCacheType)) ? String(kvCacheType) : "q8_0";
     this.managed = this.dir === path.join(ROOT, "data/local-slm") &&
@@ -119,6 +115,10 @@ export class LocalSlmProvider extends SecretaryProvider {
     return { provider: "local", enabled, model: MODEL, baseUrl: "", thinkingLevel: "none" };
   }
 
+  runtimeGuardStatus(now = Date.now()) {
+    return this.#guard.snapshot(now);
+  }
+
   keepaliveInfo() {
     return {
       mode: this.keepaliveEnabled ? "low_power_resident" : "on_demand",
@@ -126,22 +126,26 @@ export class LocalSlmProvider extends SecretaryProvider {
       intervalSeconds: Math.round(this.keepaliveIntervalMs / 1000),
       standbyAfterSeconds: Math.round(this.standbyAfterMs / 1000),
       rssLimitBytes: this.rssLimitBytes,
-      rssGuardTriggered: this.#rssGuardTriggered,
+      rssGuardTriggered: this.#guard.rssGuardTriggered,
       kvCacheType: this.kvCacheType,
       pings: this.#keepalivePings,
     };
   }
 
   metadata() {
+    const guard = this.#guard.snapshot();
     return {
       ...super.metadata(),
       local: {
         installed: this.ready,
+        lora: { ...this.#lora },
         model: MODEL,
         inputLimit: INPUT,
+        effectiveInputBudget: guard.effectiveInputBudget,
         context: CONTEXT,
         idleSeconds: this.idleSeconds,
         keepalive: this.keepaliveInfo(),
+        guard,
       },
     };
   }
@@ -187,11 +191,10 @@ export class LocalSlmProvider extends SecretaryProvider {
       return { ok: true, skipped: "busy" };
     }
     const rssBytes = await this.#readRss(this.dir);
-    if (Number.isFinite(rssBytes) && rssBytes > this.rssLimitBytes) {
-      this.#rssGuardTriggered = true;
-      return { ok: false, guarded: true, reason: "rss_limit_exceeded", rssBytes, rssLimitBytes: this.rssLimitBytes };
+    const keepaliveAdmission = this.#guard.beforeKeepalive({ rssBytes, now });
+    if (!keepaliveAdmission.allowed) {
+      return { ok: false, guarded: true, reason: keepaliveAdmission.reason, rssBytes, rssLimitBytes: this.rssLimitBytes };
     }
-    this.#rssGuardTriggered = false;
 
     const signal = AbortSignal.timeout(4000);
     const props = await this.#props(signal, now).catch(() => null);
@@ -252,20 +255,93 @@ export class LocalSlmProvider extends SecretaryProvider {
     };
   }
 
+  // Only the explicitly configured single adapter is supported. Never return
+  // server paths, authorization material or raw adapter metadata to the UI.
+  async #adapter(signal) {
+    const rows = await this.#request("/lora-adapters", null, signal);
+    if (!Array.isArray(rows) || rows.length > 1 ||
+        (rows.length && (rows[0]?.id !== 0 || !Number.isFinite(rows[0].scale)))) {
+      throw failure("本地 LoRA 配置不是受支持的单适配器");
+    }
+    return rows[0];
+  }
+
+  async #health(signal) {
+    const health = await this.#request("/health", null, signal);
+    if (health?.status !== "ok") throw failure("本地模型健康检查失败");
+  }
+
+  async #scale(scale, signal) {
+    const result = await this.#request("/lora-adapters", [{ id: 0, scale }], signal);
+    if (result?.success !== true || (await this.#adapter(signal))?.scale !== scale) {
+      throw failure("LoRA 切换后核验失败");
+    }
+    await this.#health(signal);
+  }
+
+  #preferBase(reason = "base") {
+    try { fs.writeFileSync(this.baseMarker, reason + "\n", { flag: "wx", mode: 0o600 }); }
+    catch (err) { if (err.code !== "EEXIST") throw err; }
+  }
+
+  async setLoraEnabled(enabled) {
+    if (typeof enabled !== "boolean") throw failure("需要明确指定 LoRA 开关");
+    if (this.#switching || this.#starting || this.#metrics.isBusy()) throw failure("模型忙，请稍后切换");
+    if (!fs.existsSync(this.keyPath) || !fs.lstatSync(this.keyPath).isFile()) throw failure("本地模型鉴权配置无效");
+    this.#switching = true;
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const props = await this.#props(signal);
+      if (props.sleeping) await this.#request("/tokenize", { content: "." }, signal);
+      const adapter = await this.#adapter(signal);
+      if (!adapter && enabled) throw failure("未加载适配器，请先使用 --lora 启动");
+      if (!enabled) this.#preferBase();
+      if (adapter) {
+        try {
+          await this.#scale(enabled ? 1 : 0, signal);
+          if (enabled && fs.existsSync(this.baseMarker)) fs.unlinkSync(this.baseMarker);
+        } catch (err) {
+          this.#lora = { mode: "unknown", degraded: true };
+          if (enabled) {
+            this.#preferBase("fallback");
+            await this.#scale(0, AbortSignal.timeout(4000));
+            this.#lora = { mode: "base", degraded: true };
+          }
+          throw err;
+        }
+      } else await this.#health(signal);
+      this.#lora = { mode: enabled ? "lora" : "base", degraded: false };
+      return { ok: true, ...this.#lora };
+    } finally { this.#switching = false; }
+  }
+
+  #isFallback() {
+    if (!fs.existsSync(this.baseMarker)) return !!this.loraPath;
+    const marker = fs.lstatSync(this.baseMarker);
+    return marker.isFile() && marker.size < 32 && fs.readFileSync(this.baseMarker, "utf8").trim() === "fallback";
+  }
+
+  async #observe(props, signal) {
+    if (props.sleeping || (!this.managed && !this.loraPath)) return props;
+    const adapter = await this.#adapter(signal);
+    const active = !!adapter && adapter.scale !== 0;
+    this.#lora = { mode: active ? "lora" : "base",
+      degraded: !active && this.#isFallback() };
+    return { ...props, lora: { ...this.#lora } };
+  }
+
   // /props is passive. Only a wake or an inference may start the P1.1 runtime.
   async status() {
     try {
-      const status = await this.#props(AbortSignal.timeout(2000));
+      const signal = AbortSignal.timeout(2000);
+      const status = await this.#observe(await this.#props(signal), signal);
       const rssBytes = await this.#readRss(this.dir);
-      if (Number.isFinite(rssBytes) && rssBytes > this.rssLimitBytes) {
-        this.#rssGuardTriggered = true;
-      } else if (Number.isFinite(rssBytes)) {
-        this.#rssGuardTriggered = false;
-      }
-      if (!status.sleeping) this.#ensureKeepaliveLoop();
+      const guard = this.#guard.recordRss(rssBytes);
+      if (!status.sleeping && !guard.rssGuardTriggered) this.#ensureKeepaliveLoop();
       return {
         ...status,
         keepalive: this.keepaliveInfo(),
+        guard,
         metrics: { ...this.#metrics.snapshot(), rssBytes, rssLimitBytes: this.rssLimitBytes },
       };
     }
@@ -277,10 +353,25 @@ export class LocalSlmProvider extends SecretaryProvider {
   }
 
   async #launch() {
+    if (this.loraPath && !fs.existsSync(this.baseMarker)) {
+      try { return await this.#startServer(true, 12_000); }
+      catch {
+        // Exactly one clean base retry. Do not retry a failed adapter on every
+        // subsequent wake, or send the user's request to an external provider.
+        this.#preferBase("fallback");
+        this.#lora = { mode: "unknown", degraded: true };
+        return this.#startServer(false, 15_000);
+      }
+    }
+    return this.#startServer(false, 25_000);
+  }
+
+  async #startServer(withLora, timeoutMs) {
     const file = fs.openSync(path.join(this.dir, "server.log"), "a", 0o600);
-    const child = spawn("/bin/bash", [path.join(ROOT, "scripts/start-local-slm.sh")], {
+    const child = spawn("/bin/bash", [path.join(ROOT, "scripts/start-local-slm.sh"), ...(withLora ? [] : ["--base"])], {
       env: {
         ...process.env,
+        PROJECTSHOW_SLM_LORA: withLora ? this.loraPath : "",
         PROJECTSHOW_SLM_PORT: this.port,
         PROJECTSHOW_SLM_IDLE_SECONDS: String(this.idleSeconds),
         PROJECTSHOW_SLM_KV_TYPE: this.kvCacheType,
@@ -291,26 +382,54 @@ export class LocalSlmProvider extends SecretaryProvider {
     let failed = false;
     child.once("error", () => { failed = true; });
     child.unref();
-    const timeout = AbortSignal.timeout(25000);
+    const closed = new Promise(resolve => child.once("close", resolve));
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
-      while (!failed && child.exitCode === null && !timeout.aborted) {
+      while (!failed && child.exitCode === null && !child.signalCode && !timeout.aborted) {
         await delay(200);
         const props = await this.#props(timeout).catch(() => null);
-        if (props) {
+        if (props && !failed && child.exitCode === null && !child.signalCode) {
+          await this.#health(timeout);
+          const adapter = await this.#adapter(timeout);
+          if (withLora ? adapter?.scale !== 1 : !!adapter) throw failure("模型与预期 LoRA 状态不符");
+          this.#lora = { mode: withLora ? "lora" : "base", degraded: !withLora && this.#isFallback() };
           fs.writeFileSync(path.join(this.dir, "server.pid"), child.pid + "\n", { mode: 0o600 });
-          return props;
+          return { ...props, lora: { ...this.#lora } };
         }
       }
+      throw failure("本地模型启动失败，请检查本机运行日志");
     } catch (err) {
-      child.kill();
+      // Only terminate our own failed child. Wait for the port before retrying.
+      if (child.pid && child.exitCode === null && !child.signalCode) {
+        child.kill("SIGTERM");
+        const kill = setTimeout(() => child.kill("SIGKILL"), 1000);
+        await closed;
+        clearTimeout(kill);
+      }
       throw err;
     }
-    if (child.exitCode === null) child.kill();
-    throw failure("本地模型启动失败，请检查本机运行日志");
+  }
+
+  async #checkActive(props, signal) {
+    const state = await this.#observe(props, signal);
+    if (state.sleeping || state.lora.mode !== "lora") return state;
+    try { await this.#health(signal); }
+    catch {
+      signal.throwIfAborted();
+      // An explicit wake/inference may recover; passive status never mutates weights.
+      this.#preferBase("fallback");
+      this.#lora = { mode: "unknown", degraded: true };
+      await this.#scale(0, signal);
+      this.#lora = { mode: "base", degraded: true };
+      return { ...state, lora: { ...this.#lora } };
+    }
+    return state;
   }
 
   async #ensure(signal) {
-    try { return await this.#props(signal); }
+    if (this.#switching) throw failure("正在切换本地 LoRA");
+    if (this.#starting) return this.#starting;
+    try { return await this.#checkActive(await this.#props(signal), signal); }
     catch (err) {
       if (!this.managed || signal.aborted ||
           (err.code !== "ENOENT" && err.cause?.code !== "ECONNREFUSED")) throw err;
@@ -327,7 +446,7 @@ export class LocalSlmProvider extends SecretaryProvider {
       if (status.sleeping) {
         await this.#request("/tokenize", { content: "ProjectShow" }, signal);
         this.#lastActivityAt = Date.now();
-        status = await this.#props(signal);
+        status = await this.#checkActive(await this.#props(signal), signal);
       } else {
         this.#lastActivityAt = Date.now();
       }
@@ -346,13 +465,48 @@ export class LocalSlmProvider extends SecretaryProvider {
   async chat(_config, options) {
     const start = performance.now();
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 35000);
-    const monitor = this.#metrics.begin(start);
-    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const ttftAbortController = new AbortController();
+    let ttftTimer = null;
+    let ttftAborted = false;
+    const clearTtftTimer = () => {
+      if (ttftTimer) {
+        clearTimeout(ttftTimer);
+        ttftTimer = null;
+      }
+    };
+    const monitor = this.#metrics.begin(start, { onFirstToken: clearTtftTimer });
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, timeout, ttftAbortController.signal])
+      : AbortSignal.any([timeout, ttftAbortController.signal]);
     try {
+      const preRssBytes = await this.#readRss(this.dir);
+      const admission = this.#guard.beforeInference({ rssBytes: preRssBytes });
+      if (!admission.allowed) {
+        this.stopKeepalive();
+        await monitor.finish("failed");
+        return {
+          ok: false,
+          aborted: false,
+          guarded: true,
+          guardReason: admission.reason,
+          fallbackRecommended: true,
+          guard: this.#guard.snapshot(),
+          error: "本地模型内存超过 2GB 运行时护栏，已暂停推理并建议降级至确定性规则",
+        };
+      }
+
       const before = await this.#ensure(signal);
       this.#lastActivityAt = Date.now();
       this.#ensureKeepaliveLoop();
-      const { tokens, clipped, requestClipped = false } = await fitLocalInput(options, async messages => {
+
+      const effectiveInputBudget = options.inputBudget ?? admission.inputBudget;
+      const effectiveMaxOut = Math.min(options.maxTokens ?? admission.maxOutputTokens, admission.maxOutputTokens);
+      const { tokens, clipped, requestClipped = false, budget } = await fitLocalInput({
+        ...options,
+        inputBudget: effectiveInputBudget,
+        contextLimit: CONTEXT,
+        requestedMaxTokens: effectiveMaxOut,
+      }, async messages => {
         const { prompt } = await this.#request("/apply-template", {
           messages, chat_template_kwargs: { enable_thinking: false },
         }, signal);
@@ -364,29 +518,81 @@ export class LocalSlmProvider extends SecretaryProvider {
         }
         return tokens;
       });
+      // Tokenization wakes a sleeping model. Check the resumed weights before
+      // spending the first generation slot, even without an explicit handshake.
+      if (before.sleeping && (this.managed || this.loraPath)) {
+        await this.#checkActive(await this.#props(signal), signal);
+      }
       monitor.generating(tokens.length);
+      // 仅对热态推理启用可选首字 TTFT 硬超时熔断，防止冷唤醒重载权重误杀
+      const effectiveTtftAbortMs = Number(options.ttftAbortMs ?? admission.ttftAbortMs ?? 0);
+      if (!before.sleeping && Number.isFinite(effectiveTtftAbortMs) && effectiveTtftAbortMs > 0) {
+        ttftTimer = setTimeout(() => {
+          ttftAborted = true;
+          ttftAbortController.abort(new Error("TTFT_GUARD_TIMEOUT"));
+        }, effectiveTtftAbortMs);
+        ttftTimer.unref?.();
+      }
+      const nPredict = computeOutputBudget(tokens.length, {
+        contextLimit: CONTEXT,
+        requestedMaxTokens: effectiveMaxOut,
+      });
       const result = await this.#request("/completion", {
         prompt: tokens, json_schema: options.schema, temperature: 0,
-        n_predict: Math.min(options.maxTokens ?? 1400, CONTEXT - tokens.length),
+        n_predict: nPredict,
         cache_prompt: false, stream: true, timings_per_token: true,
       }, signal, monitor.progress);
+      clearTtftTimer();
       const reply = result.content;
       let value;
       try { value = JSON.parse(reply); } catch {}
       if (result.truncated || !conforms(value, options.schema)) {
         throw failure(options.structuredInput ? "本地模型输出不符合技能契约" : "本地模型输出不符合计划契约");
       }
-      const { latencyMs, peakRssBytes, tokensPerSecond } = await monitor.finish("completed", result);
+      const { latencyMs, ttftMs, peakRssBytes, rssBytes: postRssBytes, tokensPerSecond } = await monitor.finish("completed", result);
+      const guardSnapshot = this.#guard.recordInference({
+        ttftMs,
+        woke: before.sleeping,
+        rssBytes: peakRssBytes ?? postRssBytes ?? preRssBytes,
+      });
       this.#lastActivityAt = Date.now();
       const outputTokens = result.tokens_predicted;
       return {
         ok: true, provider: this.kind, model: MODEL, isLocalZeroCost: true, reply,
         latencyMs,
         usage: { inputTokens: tokens.length, outputTokens, totalTokens: tokens.length + outputTokens },
-        local: { latencyMs, peakRssBytes, tokensPerSecond, inputTokens: tokens.length, outputTokens, clipped, requestClipped, woke: before.sleeping },
+        local: {
+          latencyMs,
+          ttftMs,
+          peakRssBytes,
+          tokensPerSecond,
+          inputTokens: tokens.length,
+          outputTokens,
+          clipped,
+          requestClipped,
+          woke: before.sleeping,
+          budget,
+          guard: guardSnapshot,
+        },
       };
     } catch (err) {
-      await monitor.finish(options.signal?.aborted ? "cancelled" : "failed");
+      clearTtftTimer();
+      const sample = await monitor.finish(options.signal?.aborted ? "cancelled" : "failed");
+      if (ttftAborted) {
+        const guardSnapshot = this.#guard.recordInference({
+          ttftMs: sample?.latencyMs ?? null,
+          ttftAborted: true,
+        });
+        return {
+          ok: false,
+          aborted: false,
+          guarded: true,
+          guardReason: "ttft_timeout_exceeded",
+          fallbackRecommended: true,
+          guard: guardSnapshot,
+          error: "本地模型首字响应超过 TTFT 护栏，已自动降级",
+        };
+      }
       return { ok: false, aborted: Boolean(options.signal?.aborted),
         error: timeout.aborted ? "本地模型请求超时" : err.statusCode ? err.message : "本地模型服务不可用" };
     }
