@@ -1,0 +1,24 @@
+# Runtime local state, tokens, logs, and build artifacts
+data/
+dist/
+.td-worktrees/
+*.log
+.DS_Store
+node_modules/
+/.superpowers/
+
+# Private workspace data and local configuration
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite*
+*.db
+.token
+.api-key
+project-tree.html
+*-progress-tree.html
+.vscode/
+.idea/

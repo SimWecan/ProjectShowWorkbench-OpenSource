@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" type="image/png" href="./web/brand/logo-64.png">
+  <title>AI 任务指挥台 · 功能发散与工程实现设计文档</title>
+  <style>
+    :root {
+      --bg: #081018;
+      --panel: #101c28;
+      --panel2: #152433;
+      --line: rgba(151, 177, 198, .18);
+      --text: #edf5f7;
+      --muted: #9eb3bf;
+      --faint: #6f8795;
+      --mint: #71e4bd;
+      --blue: #75baff;
+      --violet: #bda3ff;
+      --amber: #ffd27d;
+      --red: #ff929d;
+      --code-bg: #071018;
+      color-scheme: dark;
+    }
+    :root[data-theme="light"] {
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --panel2: #f0f4fa;
+      --line: #d6e0ec;
+      --text: #152235;
+      --muted: #4b5e75;
+      --faint: #6e8097;
+      --mint: #0e7c5f;
+      --blue: #2358b8;
+      --violet: #6246b5;
+      --amber: #935b00;
+      --red: #b52437;
+      --code-bg: #edf2f8;
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button { font: inherit; color: inherit; }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code {
+      font-size: .87em; padding: 1px 6px; border-radius: 5px;
+      background: var(--code-bg); border: 1px solid var(--line);
+    }
+    pre {
+      margin: 14px 0; padding: 16px 18px; border-radius: 14px;
+      background: var(--code-bg); border: 1px solid var(--line);
+      overflow-x: auto; font-size: 12.5px; line-height: 1.65;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(14px);
+    }
+    .topbar-inner {
+      max-width: 1320px; margin: 0 auto; padding: 12px 24px;
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    }
+    .brand { font-weight: 750; color: var(--text); text-decoration: none; display: flex; align-items: center; gap: 8px; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--mint), var(--blue)); }
+    .top-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--line); background: var(--panel); color: var(--text);
+      border-radius: 9px; padding: 6px 12px; font-size: 13px; cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { border-color: var(--blue); text-decoration: none; }
+
+    .layout {
+      max-width: 1320px; margin: 0 auto; padding: 28px 24px 64px;
+      display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 32px; align-items: start;
+    }
+    .toc {
+      position: sticky; top: 76px;
+      border: 1px solid var(--line); background: var(--panel); border-radius: 16px; padding: 16px;
+      font-size: 13px;
+    }
+    .toc-title { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--mint); font-weight: 700; margin-bottom: 10px; }
+    .toc a { display: block; padding: 5px 8px; border-radius: 8px; color: var(--muted); }
+    .toc a:hover { background: var(--panel2); color: var(--text); text-decoration: none; }
+    .toc .sub-link { padding-left: 18px; font-size: 12px; color: var(--faint); }
+
+    article { min-width: 0; }
+    .doc-hero {
+      border: 1px solid var(--line); background: var(--panel); border-radius: 20px; padding: 28px 30px; margin-bottom: 26px;
+    }
+    .eyebrow { color: var(--mint); font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+    h1 { margin: 10px 0 12px; font-size: clamp(26px, 3.6vw, 38px); line-height: 1.2; letter-spacing: -.02em; }
+    .meta-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+    .meta-box { border: 1px solid var(--line); background: var(--panel2); border-radius: 12px; padding: 10px 12px; font-size: 12px; }
+    .meta-box span { display: block; color: var(--faint); font-size: 11px; }
+    .meta-box strong { color: var(--text); font-weight: 650; }
+
+    section {
+      border: 1px solid var(--line); background: var(--panel); border-radius: 20px;
+      padding: 26px 30px; margin-bottom: 22px; scroll-margin-top: 76px;
+    }
+    h2 { margin: 0 0 14px; font-size: 22px; line-height: 1.3; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+    h3 { margin: 22px 0 10px; font-size: 16.5px; color: var(--text); }
+    p { margin: 0 0 12px; color: var(--muted); }
+    strong { color: var(--text); }
+    ul, ol { margin: 0 0 14px; padding-left: 20px; color: var(--muted); }
+    li { margin: 5px 0; }
+
+    .callout {
+      border-left: 3px solid var(--mint); background: var(--panel2);
+      border-radius: 0 12px 12px 0; padding: 13px 16px; margin: 14px 0; font-size: 14px; color: var(--text);
+    }
+    .callout.warn { border-left-color: var(--amber); }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; margin: 14px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 13px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: var(--panel2); color: var(--text); font-weight: 650; }
+    td { color: var(--muted); }
+    tr:last-child td { border-bottom: 0; }
+
+    .tag {
+      display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; margin-right: 6px;
+      border: 1px solid var(--line); background: var(--panel2); color: var(--blue);
+    }
+    .tag.mint { color: var(--mint); }
+    .tag.violet { color: var(--violet); }
+    .tag.amber { color: var(--amber); }
+
+    .svg-box {
+      border: 1px solid var(--line); border-radius: 14px; background: var(--code-bg);
+      padding: 14px; overflow-x: auto; margin: 14px 0;
+    }
+    .svg-box svg { width: 100%; min-width: 680px; height: auto; display: block; }
+
+    footer { text-align: center; color: var(--faint); font-size: 12px; padding: 12px 0 36px; }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      .toc { position: static; }
+      .meta-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 600px) {
+      .layout { padding: 16px 14px 48px; }
+      section, .doc-hero { padding: 20px 18px; }
+      .meta-grid { grid-template-columns: 1fr; }
+    }
+    @media print {
+      .topbar, .toc { display: none; }
+      .layout { display: block; padding: 0; }
+      section, .doc-hero { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html"><img src="./web/brand/logo-64.png" alt="ProjectShow 商标" style="width:22px;height:22px;border-radius:5px;display:block;">ProjectShow · 工程设计文档</a>
+      <div class="top-actions">
+        <a class="btn" href="ai-task-command-center.html">交互控制台</a>
+        <a class="btn" href="ai-task-command-center-extensions.html">握手铁律与拓展清单 ↗</a>
+        <a class="btn" href="index.html">展厅首页</a>
+        <button class="btn" type="button" id="btn-theme">切换浅色</button>
+        <button class="btn" type="button" onclick="window.print()">打印 / 导出 PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="toc" aria-label="文档目录">
+      <div class="toc-title">文档目录</div>
+      <a href="#s1">一、获取与验证源码</a>
+      <a href="#s2">二、11 项产品功能深度发散</a>
+      <a class="sub-link" href="#s2-0">2.0 控制台与成员接入新特性</a>
+      <a class="sub-link" href="#s2-1">2.1 编排与风控增强</a>
+      <a class="sub-link" href="#s2-2">2.2 高阶多 AI 协同模式</a>
+      <a class="sub-link" href="#s2-3">2.3 ProjectShow 展厅定位</a>
+      <a href="#s3">三、ProjectShowWorkbench-OpenSource 独立工程架构</a>
+      <a class="sub-link" href="#s3-1">3.1 分层与目录落位</a>
+      <a class="sub-link" href="#s3-2">3.2 状态机与门禁规则</a>
+      <a class="sub-link" href="#s3-3">3.3 零依赖持久化与数据契约</a>
+      <a class="sub-link" href="#s3-4">3.4 L4/L3/L2/L1 四层接入与对账</a>
+      <a class="sub-link" href="#s3-5">3.5 API 密钥库、文件树与双击跳转桥</a>
+      <a class="sub-link" href="#s3-6">3.6 统一权限审批与交互代理中心</a>
+      <a class="sub-link" href="#s3-7">3.7 接口握手真实性与互联性铁律</a>
+      <a href="#s4">四、M0–M4 里程碑与三层验收</a>
+    </aside>
+
+    <article>
+      <div class="doc-hero">
+        <div class="eyebrow">Engineering Design Specification · HTML Reading Edition</div>
+        <h1>AI 任务指挥台：功能发散与工程实现设计</h1>
+        <p>从任务树、受控的 AI 客户端接入到独立工作树和审核面板，本页介绍工程架构。设计草案中的示例使用虚构项目，发布功能以随附源码和版本说明为准。</p>
+      </div>
+      <section id="s1">
+        <h2>一、获取与验证源码</h2>
+        <pre>git clone https://github.com/SimWecan/ProjectShowWorkbench-OpenSource.git
+cd ProjectShowWorkbench-OpenSource
+npm run ci:check -- --static
+npm test</pre>
+        <p>按已确认的版本发布源码。请使用自己的工作目录和本机配置，避免在提交或截图中包含个人信息、访问凭证和运行记录。</p>
+      </section>
+
+      <section id="s2">
+        <h2>二、11 项产品功能深度发散</h2>
+        <p>围绕真实多 AI 协作中最容易卡死的痛点——<strong>接入渠道割裂、工程文件与进度无法同屏对账、窗口切换繁琐、AI 越界改码、GUI 适配器易碎、返工改崩现场与 Token 静默超支</strong>——提出以下分级演进能力：</p>
+
+        <h3 id="s2-0">2.0 控制台与成员接入核心体验（V1.0 必做）</h3>
+        <ol>
+          <li><span class="tag mint">V1.0 新增</span><strong>API Key 命名配置与 <code>@</code> 成员自动入编（L4 直连 API）</strong>：支持配置 OpenAI 兼容 / DeepSeek / Kimi / Anthropic / Gemini 等 API Key 并自由命名。保存前执行最小非流式连接测试（<code>max_tokens=5</code>）；命名后自动加入命令框 <code>@</code> 自动补全成员组、AI Dock 与快捷图标栏，修改命名全局同步。遵循 <code>python-apikey-dev-v1</code> 纪律：明文 Key 仅存系统钥匙串或运行时内存，写盘配置前强制剥离明文。</li>
+          <li><span class="tag mint">V1.0 新增</span><strong>控制台可展开工程文件树 ＋ 功能栏独立收展按键</strong>：新增按目录递归展开/折叠的工程文件树，实时高亮当前选中任务的 <code>allowedPaths</code> 与越界修改文件，支持一键「引用」加入任务上下文或对话；工程文件树、工程进度树、任务契约、执行态与待办、AI 快捷图标栏、AI Dock 均提供独立收起/展开按键，收起后网格列宽自动重算撑满剩余空间，并记住用户布局偏好。</li>
+          <li><span class="tag mint">V1.0 新增</span><strong>自定义 AI 客户端快捷图标栏与双击直达跳转</strong>：提供「＋ 添加」入口；每配置一个本地客户端或 API 成员后，控制台自动生成对应图标按钮——图标默认匹配对应 AI 品牌商标（内置矢量商标库），支持上传本地图片（存入本工程 <code>data/custom-icons/</code> ≤8MB）自定义图标，图标下方名称同步支持自定义修改；<strong>双击本地客户端图标经白名单系统桥直接跳转唤起对应应用窗口，双击 API 成员图标直接聚焦命令框预填 <code>@成员名 </code></strong>。</li>
+        </ol>
+
+        <h3 id="s2-1">2.1 核心编排与风控增强（V1.1 – V1.2）</h3>
+        <ol start="4">
+          <li><span class="tag mint">V1.1</span><strong>契约作用域护栏（Scope Guard）</strong>：验收前自动运行 <code>git diff --name-only &lt;base&gt;..HEAD</code> 比对 <code>allowedPaths</code> 与 <code>forbiddenPaths</code>（如 <code>.env*</code>、生产配置、依赖锁文件）。越界变更自动锁定合并按钮，提供“一键撤销越界文件 / 放宽本次契约 / 退回原 AI 清理”。</li>
+          <li><span class="tag mint">V1.1</span><strong>MCP 双向任务信箱（Pull-based Task Mailbox）</strong>：扩展现有 <code>tools/thinking-desktop-tools/mcp-server.mjs</code>，暴露 <code>td_claim_task</code>、<code>td_task_context</code>、<code>td_ask_user</code>、<code>td_submit_delivery</code>，使 Antigravity / Claude Code / Cursor / Codex / Kimi 均可通过原生 MCP 协议领单、结构化提问与提交交付，彻底摆脱脆弱的 GUI 自动化模拟。</li>
+          <li><span class="tag mint">V1.1</span><strong>Worktree 轻量检查点与时光机</strong>：每次执行与返工前自动创建隐藏 Git 引用 <code>refs/td-checkpoints/&lt;taskId&gt;/&lt;runId&gt;/&lt;seq&gt;</code>（不污染分支列表），支持时间轴对比与一键回退，避免多轮返工把已通过代码改坏。</li>
+          <li><span class="tag">V1.2</span><strong>上下文预算与 Token 成本透视</strong>：复用 <code>server/pricing.mjs</code> 与 <code>server/usage-analyzer.mjs</code>，按任务与单次 <code>Run</code> 统计输入/缓存/输出 Token、估算费用与返工溢价；派工前提示上下文体量，超阈值自动建议改用摘要索引包。</li>
+        </ol>
+
+        <h3 id="s2-2">2.2 高阶多 AI 协同模式（V2 差异化护城河）</h3>
+        <ol start="8">
+          <li><span class="tag violet">V2</span><strong>交叉复审（Cross-Review）与双 AI 赛马（Arena Dispatch）</strong>：A 模型交付后一键拖给 B 模型只读复审，结构化输出缺陷与边界风险；高不确定性任务支持同一节点并行派生 2 个 worktree 独立实现，按测试通过数、改动行数、越界数与 Token 成本择优合并。</li>
+          <li><span class="tag violet">V2</span><strong>HaloFlux 壁纸环境光联动（Ambient Command）</strong>：并行执行＝多源轨光；<code>waiting_input</code>＝琥珀呼吸脉冲；验收就绪＝薄荷冲击波；悬停光环弹出轻量待办微卡，不切窗即可拍板决策。</li>
+          <li><span class="tag amber">生态</span><strong>受控跨端轻审批（借鉴 MCPWindow 架构）</strong>：主编排器与源码永远保留在本机 <code>127.0.0.1</code>，可选经本地配对服务向手机/副屏推送只读进度快照与 <code>waiting_input</code> 审批卡，代码合并仍锁定本机。</li>
+          <li><span class="tag amber">生态</span><strong>SkillLibrary 经验反哺飞轮</strong>：任务经历“测试失败 → 返工 → 验收合并”后，由总规划 AI 提炼防错规则草稿，用户确认后可沉淀为项目模板或推送至 TerraFin-MCP <code>SkillLibrary</code>。</li>
+        </ol>
+
+        <h3 id="s2-3">2.3 ProjectShow 仓库自身的展厅定位</h3>
+        <ol start="11">
+          <li><span class="tag mint">已落地</span><strong>多项目展厅 + 可交互原型沙盒</strong>：以 <code>index.html</code> 作为展厅总索引，<code>ai-task-command-center.html</code> 内嵌离线交互沙盒，<code>ai-task-command-center-design.html</code> 作为深度工程规范阅读页，零构建即可本地双击或通过 GitHub Pages 对外展示。</li>
+        </ol>
+      </section>
+
+      <section id="s3">
+        <h2>三、<code>ProjectShowWorkbench-OpenSource</code> 独立工程实现设计</h2>
+        <div class="callout">
+          <strong>工程归属与四大硬约束</strong>：全部工程代码与工程实现直接位于 <strong><code>ProjectShowWorkbench-OpenSource</code></strong>；① 服务端仅监听 <code>127.0.0.1</code> + 主令牌/只写令牌鉴权 + 禁止通配 CORS；② 服务端坚持 <strong>纯 Node.js 标准库零外部依赖</strong>；③ 与 AI 客户端、CLI、API Key 的全部接口握手必须保证<strong>真实性与互联性</strong>；④ 具备测试隔离开关与三层真实入口验收闭环（可选经标准 HTTP/SSE 与 Thinking Desktop 光环壁纸联动）。
+        </div>
+
+        <h3 id="s3-1">3.1 分层依赖与 <code>ProjectShowWorkbench-OpenSource</code> 目录落位</h3>
+        <pre>ProjectShowWorkbench-OpenSource/
+├── package.json                      # ESM 工程清单、单测/集成测试/握手探活脚本（零三方运行依赖）
+├── index.html                        # 展厅与文档入口（HTML）
+├── ai-task-command-center*.html      # 交互原型、工程实现文档与拓展清单（统一 HTML 格式）
+├── server/
+│   ├── index.mjs                     # 入口：读取环境变量 → app.start()
+│   ├── app.mjs                       # 组合根：装配 core、orchestrator、routes 并监听 127.0.0.1
+│   ├── core/                         # http.mjs / security.mjs / stream-hub.mjs / protocol.mjs
+│   ├── orchestrator/
+│   │   ├── index.mjs                 # 编排核心生命周期 + 启动三路对账触发
+│   │   ├── storage.mjs               # events.ndjson WAL 追加写 + snapshot.json 原子替换
+│   │   ├── graph.mjs                 # 项目进度树 + 跨节点依赖 DAG（Kahn 环检测 + 叶进度汇总）
+│   │   ├── state-machine.mjs         # 唯一状态迁移提交器 + (taskId, runId, eventId) 去重
+│   │   ├── interaction-broker.mjs    # 统一权限/选项/补充代理 + Stale Guard + 审批审计
+│   │   ├── handshake.mjs             # L4/L3/L2/L1 真实协议握手与端到端互联体检引擎
+│   │   ├── file-tree.mjs             # 沙箱工程文件树扫描（防穿越 + allowedPaths 标注）
+│   │   ├── secret-vault.mjs          # API Key 系统钥匙串/内存隔离，写盘强制剥离明文
+│   │   ├── members.mjs               # 统一成员表（L4/L3/L2/L1）与动态 @ 注册
+│   │   ├── router.mjs                # @ 词法解析、默认路由总规划 AI、上下文包组装
+│   │   ├── worktree.mjs              # git worktree + refs/td-checkpoints + merge-tree 冲突雷达
+│   │   ├── verifier.mjs              # diff 统计、Scope Guard 路径匹配、测试命令执行与脱敏
+│   │   ├── reconciler.mjs            # 重启三路对账（档案 vs PID vs Git worktree）
+│   │   └── adapters/
+│   │       ├── base.mjs              # AdapterCapabilities 显式能力声明基类
+│   │       ├── api-client.mjs        # L4 直连 API（遵循系统代理 + max_tokens=5 真实握手）
+│   │       ├── cli-runner.mjs        # L3 托管 CLI（独立守护进程，应用退出不杀子进程）
+│   │       ├── mcp-bridge.mjs        # L2 MCP 双向任务信箱
+│   │       └── gui-bridge.mjs        # L1 GUI 弱状态降级桥
+│   ├── platform/                     # 跨平台进程采样、参数数组安全终端、白名单双击跳转客户端
+│   └── routes/                       # projects.mjs / tasks.mjs / members.mjs / interactions.mjs / diagnostics.mjs / stream.mjs
+├── mcp-tools/                        # 本仓库自托管零依赖 MCP Server 与 Hook CLI
+│   ├── mcp-server.mjs                # 暴露 td_claim_task / td_task_context / td_ask_user / td_request_permission / td_submit_delivery
+│   └── hook.mjs                      # PreToolUse / PermissionRequest 阻塞回调脚本
+├── web/
+│   ├── floatbar.html                 # 悬浮指挥条 / 微光圆点外壳
+│   ├── console.html                  # 可收展多栏正式控制台外壳
+│   └── console/                      # files.js / tree.js / contract.js / inbox.js / launcher.js / dock.js / chat.js
+├── hosts/                            # macOS（Swift）与 Windows 原生桌面宿主（置顶浮窗/托盘/系统权限）
+├── data/                             # 运行期本机数据（.gitignore 排除：令牌/项目档案/日志/自定义图标）
+└── test/                             # 单元测试 + 真实握手集成测试 + 故障注入回归</pre>
+
+        <h3 id="s3-2">3.2 状态机转移图与门禁断言</h3>
+        <div class="svg-box">
+          <svg viewBox="0 0 900 250" role="img" aria-label="任务状态机转移图">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#71e4bd"/>
+              </marker>
+              <marker id="arr-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#ffd27d"/>
+              </marker>
+              <marker id="arr-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#ff929d"/>
+              </marker>
+            </defs>
+            <!-- Main flow nodes -->
+            <rect x="16" y="42" width="84" height="36" rx="10" fill="#152433" stroke="#6f8795"/>
+            <text x="58" y="65" text-anchor="middle" fill="#edf5f7" font-size="12">draft 草稿</text>
+
+            <rect x="134" y="42" width="96" height="36" rx="10" fill="#152433" stroke="#75baff"/>
+            <text x="182" y="65" text-anchor="middle" fill="#edf5f7" font-size="12">ready 可执行</text>
+
+            <rect x="266" y="42" width="106" height="36" rx="10" fill="#1b2640" stroke="#bda3ff"/>
+            <text x="319" y="65" text-anchor="middle" fill="#edf5f7" font-size="12">running 执行中</text>
+
+            <rect x="420" y="42" width="132" height="36" rx="10" fill="#1b2640" stroke="#bda3ff"/>
+            <text x="486" y="65" text-anchor="middle" fill="#edf5f7" font-size="12">pending_review</text>
+
+            <rect x="614" y="42" width="124" height="36" rx="10" fill="#123029" stroke="#71e4bd" stroke-width="1.8"/>
+            <text x="676" y="65" text-anchor="middle" fill="#71e4bd" font-size="12" font-weight="700">done 已完成</text>
+
+            <!-- Main flow arrows -->
+            <line x1="100" y1="60" x2="132" y2="60" stroke="#71e4bd" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="230" y1="60" x2="264" y2="60" stroke="#71e4bd" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="372" y1="60" x2="418" y2="60" stroke="#71e4bd" stroke-width="1.6" marker-end="url(#arr)"/>
+            <line x1="552" y1="60" x2="612" y2="60" stroke="#71e4bd" stroke-width="1.6" marker-end="url(#arr)"/>
+            <text x="582" y="52" text-anchor="middle" fill="#71e4bd" font-size="10">证据+用户合并</text>
+
+            <!-- Side states -->
+            <rect x="134" y="138" width="96" height="34" rx="10" fill="#152433" stroke="#6f8795" stroke-dasharray="4 3"/>
+            <text x="182" y="159" text-anchor="middle" fill="#9eb3bf" font-size="11.5">blocked 阻塞</text>
+            <line x1="182" y1="78" x2="182" y2="136" stroke="#6f8795" stroke-width="1.3" marker-end="url(#arr)" marker-start="url(#arr)"/>
+
+            <rect x="256" y="138" width="126" height="34" rx="10" fill="#2c2416" stroke="#ffd27d"/>
+            <text x="319" y="159" text-anchor="middle" fill="#ffd27d" font-size="11.5">waiting_user 待回复</text>
+            <line x1="306" y1="78" x2="306" y2="136" stroke="#ffd27d" stroke-width="1.4" marker-end="url(#arr-warn)"/>
+            <line x1="332" y1="136" x2="332" y2="78" stroke="#71e4bd" stroke-width="1.4" marker-end="url(#arr)"/>
+
+            <rect x="420" y="138" width="132" height="34" rx="10" fill="#311920" stroke="#ff929d"/>
+            <text x="486" y="159" text-anchor="middle" fill="#ff929d" font-size="11.5">verify_failed 验证失败</text>
+            <line x1="486" y1="78" x2="486" y2="136" stroke="#ff929d" stroke-width="1.4" marker-end="url(#arr-err)"/>
+            <path d="M 420 155 Q 392 155 392 110 Q 392 72 374 72" fill="none" stroke="#ffd27d" stroke-width="1.3" marker-end="url(#arr-warn)"/>
+            <text x="396" y="116" text-anchor="middle" fill="#ffd27d" font-size="10">返工</text>
+
+            <rect x="596" y="138" width="142" height="34" rx="10" fill="#311920" stroke="#ff929d"/>
+            <text x="667" y="159" text-anchor="middle" fill="#ff929d" font-size="11.5">merge_conflict 冲突</text>
+            <line x1="534" y1="78" x2="616" y2="136" stroke="#ff929d" stroke-width="1.4" marker-end="url(#arr-err)"/>
+            <line x1="676" y1="136" x2="676" y2="80" stroke="#71e4bd" stroke-width="1.4" marker-end="url(#arr)"/>
+
+            <rect x="760" y="42" width="124" height="36" rx="10" fill="#1c232b" stroke="#6f8795"/>
+            <text x="822" y="65" text-anchor="middle" fill="#9eb3bf" font-size="11.5">disconnected 失联</text>
+            <rect x="760" y="138" width="124" height="34" rx="10" fill="#1c232b" stroke="#6f8795"/>
+            <text x="822" y="159" text-anchor="middle" fill="#9eb3bf" font-size="11.5">cancelled 已取消</text>
+
+            <text x="20" y="218" fill="#ff929d" font-size="11.5">硬门禁：state-machine.mjs 强制拒绝 running → done 跳步；所有事件按 (taskId, runId, eventId) 幂等去重。</text>
+          </svg>
+        </div>
+
+        <h3 id="s3-3">3.3 零依赖本地持久化与核心数据契约</h3>
+        <p>为避免引入原生 SQLite 二进制编译依赖导致 macOS/Windows 交叉打包失败，采用 <strong>Append-Only NDJSON 事件日志 + 原子快照替换</strong>（每个工程存放在 <code>data/projects/&lt;projectId&gt;/</code>）：</p>
+        <ul>
+          <li><code>events.ndjson</code>：记录不可变事件流（<code>task.created</code> / <code>task.dispatched</code> / <code>run.checkpoint</code> / <code>evidence.collected</code> / <code>task.merged</code>），支撑时光机回放与崩溃重建。</li>
+          <li><code>snapshot.json</code>：每次状态变更写 <code>snapshot.json.tmp</code> 后执行 <code>fs.renameSync</code> 原子落盘，重启秒级加载。</li>
+        </ul>
+        <pre>{
+  "task": {
+    "id": "tsk_auth_rbac",
+    "projectId": "prj_shop_refactor",
+    "parentId": "tsk_user_system",
+    "kind": "code",
+    "title": "权限重构",
+    "status": "pending_review",
+    "dependsOn": ["tsk_login_api"],
+    "contract": {
+      "goal": "拆分角色与权限判断逻辑，解耦中间件",
+      "nonGoals": ["不修改登录态 Cookie 结构"],
+      "allowedPaths": ["src/auth/**", "test/auth/**"],
+      "forbiddenPaths": [".env*", "config/prod.*"],
+      "contextFiles": ["docs/auth-spec.md", "src/auth/index.mjs"],
+      "acceptanceCriteria": ["权限矩阵 12 项单测全部通过", "零外部依赖"],
+      "verifyCommands": ["npm test -- test/auth.test.mjs"]
+    },
+    "activeRunId": "run_02",
+    "tokenUsage": { "input": 42800, "output": 6120, "estimatedUsd": 0.19 }
+  },
+  "run": {
+    "id": "run_02",
+    "attempt": 2,
+    "clientId": "codex",
+    "mode": "develop",
+    "branch": "td/tsk-auth-rbac-r2",
+    "worktreePath": "./workspace/.td-worktrees/shop/tsk-auth-rbac-r2",
+    "baseCommit": "a1b2c3d4",
+    "pid": 48291,
+    "checkpoints": ["refs/td-checkpoints/tsk_auth_rbac/run_02/001"],
+    "evidence": {
+      "changedFiles": ["src/auth/rbac.mjs", "test/auth/rbac.test.mjs"],
+      "outOfScopeFiles": [],
+      "testRuns": [{ "cmd": "npm test -- test/auth.test.mjs", "exitCode": 0 }],
+      "summary": "已拆分 RBAC 判定器并补齐 12 项权限单测",
+      "risks": ["上线前需核对历史管理员种子数据"]
+    }
+  }
+}</pre>
+
+        <h3 id="s3-4">3.4 四层客户端接入（L4/L3/L2/L1）与重启三路对账协议</h3>
+        <div class="callout warn">
+          <strong>进程生命周期纪律（源自 <code>desktop-software-dev</code>）</strong>：桌面应用退出前仅断开 IPC 控制通道并保留 PID 注册表，<strong>绝不向运行中的托管 CLI 子进程发停止信号</strong>；下次启动必须重新探测真实进程与 worktree 状态，禁止盲信缓存里的 <code>running</code>。
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>接入层级</th><th>代表客户端 / 服务</th><th>通信与隔离方式</th><th>双击图标与恢复边界</th></tr></thead>
+            <tbody>
+              <tr><td><strong>L4 直连 API</strong></td><td>DeepSeek / Kimi / OpenAI / Anthropic / 自定义兼容端点</td><td>Node 原生 HTTPS + <code>secret-vault.mjs</code>（系统钥匙串/内存 Key）</td><td>双击聚焦对话预填 <code>@成员名 </code>；写盘剥离明文 Key</td></tr>
+              <tr><td><strong>L3 托管 CLI</strong></td><td>Codex / Claude Code / Kimi CLI</td><td>独立守护进程 + <code>cwd=worktreePath</code> + <code>.td-task-packet.md</code></td><td>双击唤起终端/宿主；按 PID + 启动时间防复用对账</td></tr>
+              <tr><td><strong>L2 MCP 双向协同</strong></td><td>Antigravity / Cursor / Claude Desktop</td><td>复用 <code>thinking-desktop-tools</code> MCP Server 双向领单</td><td>双击唤起 IDE/宿主；租约 <code>ttlMs</code> 自动释放僵尸态</td></tr>
+              <tr><td><strong>L1 桌面 GUI</strong></td><td>网页版 / 通用桌面聊天客户端</td><td>剪贴板结构化摘要 + 辅助功能（分项授权）</td><td>双击唤起桌面应用；显式标 <code>unknown</code>，绝不伪造百分比</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="s3-5">3.5 API 密钥库、工程文件树、快捷图标跳转与 MCP 工具规范</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>新增接口 / 原语</th><th>职责与契约</th><th>安全与门禁约束</th></tr></thead>
+            <tbody>
+              <tr><td><code>POST /api/members</code> &amp; <code>/test-connection</code></td><td>统一管理本地客户端与 API Key 成员（名称、品牌商标、自定义图标、端点/模型/启动目标），自动同步 <code>@</code> 成员表</td><td>保存配置前强制 <code>delete payload.apiKey</code>；连接测试仅发 <code>max_tokens=5</code>，错误体绝不回显 Key</td></tr>
+              <tr><td><code>GET /api/projects/:id/files</code></td><td>按需递归返回工程目录树，并叠加当前任务 <code>allowedPaths</code> / <code>outOfScope</code> / Git 状态徽标</td><td><code>realpathSync</code> 严格限制在 <code>project.rootPath</code> 内防路径穿越，默认忽略 <code>.git</code> 与 <code>node_modules</code></td></tr>
+              <tr><td><code>POST /api/clients/:id/launch</code></td><td>响应快捷图标双击，唤起对应本地 AI 客户端（或返回 <code>focus_chat</code> 聚焦指令）</td><td>仅放行已登记的白名单应用名 / 安全 URL Scheme；macOS <code>open -a</code> / Win <code>ShellExecute</code> 禁用 shell 拼接</td></tr>
+              <tr><td><code>POST /agents/icon</code>（复用）</td><td>保存用户上传的自定义图标至 <code>/icon/custom/&lt;memberId&gt;.&lt;ext&gt;</code></td><td>限定 PNG/JPEG/WebP/GIF/SVG ≤8MB；删除成员时同步清理图标文件</td></tr>
+              <tr><td><code>td_claim_task</code> / <code>td_task_context</code> / <code>td_ask_user</code> / <code>td_submit_delivery</code></td><td>扩展 <code>thinking-desktop-tools/mcp-server.mjs</code>，支持 MCP 客户端双向领单、提问与提交证据</td><td>全链路经 <code>scrubSecrets()</code> 脱敏；提交交付仅能进入 <code>pending_review</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>可折叠工作区持久化</strong>：功能栏展开状态（<code>files / progress / contract / live / launcher / dock</code>）以白名单布尔表保存在本机 <code>config/ui.json</code> 的 <code>commandLayout</code> 字段，重启自动恢复上次工作区密度。</p>
+
+        <h3 id="s3-6">3.6 统一权限审批与交互代理中心（Interaction &amp; Permission Broker）</h3>
+        <p>为兑现“<strong>一个平台统筹多个 AI</strong>”的初衷，不再要求用户在各 AI 客户端之间频繁切窗处理权限弹窗或追问。<code>server/orchestrator/interaction-broker.mjs</code> 将跨客户端交互统一抽象为三类结构化请求：<strong>权限审批（<code>permission</code>）</strong>、<strong>选项确认（<code>choice</code>）</strong>与<strong>自由文本补充（<code>clarification</code>）</strong>，并按各客户端底层能力诚实分级桥接：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>桥接通道</th><th>适用客户端</th><th>本平台内直接闭环机制</th><th>边界与防误操作护栏</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Channel A · Hook 阻塞拦截</strong></td><td>支持 PreToolUse / PermissionRequest Hook 的 CLI（Claude Code / Codex / Kimi CLI）</td><td>Hook 拦截工具调用前阻塞请求 <code>POST /api/interactions/wait</code>，用户在本软件点「仅本次允许 / 本工作区放行同类 / 拒绝」后即时返回 decision JSON</td><td>超时或进程退出自动撤销阻塞；禁止提供全局永久放行高危命令</td></tr>
+              <tr><td><strong>Channel B · MCP 工具等待</strong></td><td>Antigravity / Cursor / Claude Desktop 等 MCP 客户端</td><td>AI 调用 <code>td_request_permission</code> 或 <code>td_ask_user</code> 阻塞等待，用户在本平台选择方案或输入补充信息后直接作为工具结果回传</td><td>遵循 <code>ttlMs</code> 租约与 <code>scrubSecrets()</code> 脱敏</td></tr>
+              <tr><td><strong>Channel C · PTY stdin / L4 API</strong></td><td>托管 CLI PTY 子进程与 L4 直连 API 代理</td><td>捕获交互提示或模型工具调用前挂起，用户审批/补充后安全写回 <code>stdin</code> 或工具循环</td><td><strong>Stale Decision Guard</strong>：写入前校验 <code>requestId</code> 与等待态未过期，防滞后字符误注入</td></tr>
+              <tr><td><strong>Channel D · 外部 GUI 同步通知</strong></td><td>闭源桌面 GUI 无法协议拦截的原生模态框</td><td>经 <code>ax-text.mjs</code> / 扩展 / 静默探测捕获后第一时间同步通知（悬浮条角标 + HaloFlux 脉冲），显式标注 <code>notify_only</code> 并提供「一键跳转原客户端 + 已处理对账」</td><td>绝不伪造“已远程放行”；系统通知按 <code>requestId</code> 严格去重，轮询不刷屏</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout">
+          <strong>全量审批审计留痕</strong>：每一次权限赋予（命令、路径、风险级别、放行范围、审批人决策）与信息补充文本都会脱敏追加至 <code>events.ndjson</code>，验收阶段可完整回溯该任务运行期间所有放行记录。
+        </div>
+
+        <h3 id="s3-7">3.7 接口握手真实性与互联性铁律（不可妥协）</h3>
+        <div class="callout warn">
+          <strong>核心工程红线</strong>：与 AI 客户端、本地 CLI、API Key 相关的所有接口握手必须保证<strong>真实性与端到端互联性</strong>。严禁以格式正则、静态 HTTP 200、进程名存在或历史缓存替代真实协议握手；每次启动强制重新探测，并展示实测时间、延迟（ms）与实测能力边界。
+        </div>
+        <ul>
+          <li><strong>L4 API Key</strong>：经系统代理兼容通道发送真实最小非流式请求（<code>max_tokens: 5</code>），校验响应体与模型匹配，准确区分 <code>已连通 / 401 凭证无效 / 404 模型不可用 / 429 限流 / 代理超时</code>。</li>
+          <li><strong>L3 本地 CLI</strong>：解析真实绝对路径跑 <code>--version</code> + 临时沙箱探活登录态 + 实测 Hook 回调 <code>POST /api/interactions/wait</code> 往返闭环。</li>
+          <li><strong>L2 MCP 客户端</strong>：完整跑通 <code>initialize → notifications/initialized → tools/list</code> 校验编排工具在列，并验证 <code>td_report_status</code> / <code>td_claim_task</code> 真实回传；握手 401 须显示“需凭证”。</li>
+          <li><strong>L1 桌面 GUI</strong>：实测安装路径与系统辅助功能/自动化权限授权态，不具备协议回传能力时明确标为“单向同步通知 + 一键跳转”，绝不伪造双向绿灯。</li>
+        </ul>
+        <p>完整握手规范与 15 项可拓展功能清单请参见：<a href="ai-task-command-center-extensions.html">真实接口握手铁律与可拓展功能清单（HTML） ↗</a></p>
+      </section>
+
+      <section id="s4">
+        <h2>四、M0–M4 实施里程碑与三层真实入口验收</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>阶段</th><th>核心交付</th><th>硬性验收门禁</th></tr></thead>
+            <tbody>
+              <tr><td><strong>M0 · 原型与契约冻结</strong></td><td><code>ProjectShow</code> 展厅索引 + 交互沙盒 + 本文档 Schema 冻结</td><td><code>file://</code> 双击直开无报错、无外部依赖、响应式与主题对比度验收</td></tr>
+              <tr><td><strong>M1 · 编排核心</strong></td><td><code>server/orchestrator/*</code> 与 <code>/api/projects</code> / <code>/api/tasks</code> / <code>/api/command</code></td><td>单测覆盖：DAG 环检测、非法转移拒绝、事件幂等、Scope Guard、重启三路对账</td></tr>
+              <tr><td><strong>M2 · 双适配器闭环</strong></td><td>1 总规划 AI + 2 执行 AI（L3 CLI + L2 MCP）；守护进程解耦与日志脱敏</td><td>真实 Git 仓库端到端跑通“建树 → <code>@新功能</code> → 并行派工 → 测试失败返工 → 合并 → 重启恢复”</td></tr>
+              <tr><td><strong>M3 · 双端桌面壳</strong></td><td><code>floatbar.html</code> + <code>command.html</code> + AI Dock + macOS/Windows 原生置顶与终端桥</td><td>三层真实入口验收：浏览器预览 + 源码原生宿主 + 打包版回归（macOS 与 Windows 分别验）</td></tr>
+              <tr><td><strong>M4 · 高阶协同飞轮</strong></td><td>交叉复审、双 AI 赛马、HaloFlux 环境光联动、Token 成本归因、SkillLibrary 反哺</td><td>用 AI 任务指挥台自举开发自身新特性并输出复盘记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer>
+        AI 任务指挥台 · 功能发散与工程实现设计文档（HTML 阅读版）· 2026-12-08 · 离线单文件零依赖
+      </footer>
+    </article>
+  </div>
+
+  <script>
+  (function () {
+    const root = document.documentElement;
+    const btn = document.getElementById("btn-theme");
+    try {
+      const saved = localStorage.getItem("projectshow-theme");
+      if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+    } catch (_) {}
+    function syncLabel() {
+      btn.textContent = root.dataset.theme === "light" ? "切换深色" : "切换浅色";
+    }
+    syncLabel();
+    btn.addEventListener("click", () => {
+      root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+      try { localStorage.setItem("projectshow-theme", root.dataset.theme); } catch (_) {}
+      syncLabel();
+    });
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "projectshow-command-center",
+  "productName": "Terrafin ProjectshowWorkbench",
+  "version": "v261217",
+  "description": "Terrafin ProjectshowWorkbench (projectshow v261217) — a local-first multi-AI task command center with task trees, git worktree isolation, review gates, a local SLM edition and a lightweight external-API edition.",
+  "type": "module",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": "github:SimWecan/ProjectShowWorkbench-OpenSource",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "mcp": "node mcp-tools/mcp-server.mjs",
+    "configure:local": "node scripts/configure-local-clients.mjs",
+    "build:mac": "bash hosts/mac/build.sh",
+    "package:release": "node scripts/package-release.mjs --edition both",
+    "package:release:full": "node scripts/package-release.mjs --edition full",
+    "package:release:lite": "node scripts/package-release.mjs --edition lite",
+    "ci:check": "node scripts/ci-check.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:unit": "node --test test/core-orchestrator.test.mjs",
+    "test:integration": "node --test test/real-handshake-and-e2e.test.mjs test/m2-live-hook-console.test.mjs test/m3-floatbar-host-package.test.mjs"
+  }
+}

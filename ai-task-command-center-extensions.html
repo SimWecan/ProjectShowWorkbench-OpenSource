@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="AI 任务指挥台（ProjectShow）接口握手真实性与互联性铁律，以及 15 项可拓展功能全景清单。">
+  <link rel="icon" type="image/png" href="./web/brand/logo-64.png">
+  <title>AI 任务指挥台 · 真实握手铁律与可拓展功能清单</title>
+  <style>
+    :root {
+      --bg: #081018;
+      --panel: #101c28;
+      --panel2: #152433;
+      --line: rgba(151, 177, 198, .18);
+      --line-strong: rgba(151, 177, 198, .32);
+      --text: #edf5f7;
+      --muted: #9eb3bf;
+      --faint: #6f8795;
+      --mint: #71e4bd;
+      --blue: #75baff;
+      --violet: #bda3ff;
+      --amber: #ffd27d;
+      --red: #ff929d;
+      --code-bg: #071018;
+      color-scheme: dark;
+    }
+    :root[data-theme="light"] {
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --panel2: #eef3fa;
+      --line: #d6e0ec;
+      --line-strong: #b8c7da;
+      --text: #152235;
+      --muted: #4b5e75;
+      --faint: #6e8097;
+      --mint: #0e7c5f;
+      --blue: #2358b8;
+      --violet: #6246b5;
+      --amber: #935b00;
+      --red: #b52437;
+      --code-bg: #edf2f8;
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 82% 2%, rgba(80, 121, 255, .12), transparent 28rem),
+        radial-gradient(circle at 10% 18%, rgba(56, 214, 171, .07), transparent 24rem),
+        var(--bg);
+      color: var(--text);
+      font: 15px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select { font: inherit; color: inherit; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: .87em; padding: 1px 6px; border-radius: 5px;
+      background: var(--code-bg); border: 1px solid var(--line);
+    }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 25;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(14px);
+    }
+    .topbar-inner {
+      max-width: 1220px; margin: 0 auto; padding: 12px 24px;
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    }
+    .brand { font-weight: 750; color: var(--text); text-decoration: none; display: flex; align-items: center; gap: 8px; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--mint), var(--blue)); }
+    .top-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--line); background: var(--panel); color: var(--text);
+      border-radius: 9px; padding: 6px 12px; font-size: 13px; cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { border-color: var(--blue); text-decoration: none; }
+
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 30px 24px 68px; }
+
+    .hero {
+      border: 1px solid var(--line); background: var(--panel); border-radius: 22px;
+      padding: 30px 32px; margin-bottom: 24px;
+    }
+    .eyebrow { color: var(--mint); font-size: 12px; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; }
+    h1 { margin: 10px 0 12px; font-size: clamp(26px, 4vw, 40px); line-height: 1.2; letter-spacing: -.025em; }
+    .hero p { margin: 0; color: var(--muted); max-width: 880px; }
+
+    /* Hard Invariant Section */
+    .invariant-box {
+      border: 1px solid color-mix(in srgb, var(--red) 40%, var(--line));
+      background: color-mix(in srgb, var(--red) 6%, var(--panel));
+      border-radius: 22px; padding: 26px 30px; margin-bottom: 26px;
+    }
+    .invariant-box h2 { margin: 0 0 10px; font-size: 22px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; font-size: 11px; font-weight: 650;
+      padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line);
+      background: var(--panel2); color: var(--blue); white-space: nowrap;
+    }
+    .pill.red { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+    .pill.mint { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 45%, transparent); }
+    .pill.amber { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+    .pill.violet { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 45%, transparent); }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; margin: 16px 0; background: var(--panel); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: var(--panel2); color: var(--text); font-weight: 650; }
+    td { color: var(--muted); }
+    tr:last-child td { border-bottom: 0; }
+    strong { color: var(--text); }
+
+    .anti-list {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px;
+    }
+    .anti-item {
+      border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel);
+      font-size: 13px; color: var(--muted);
+    }
+    .anti-item strong { display: block; margin-bottom: 4px; color: var(--red); }
+
+    /* Filter Toolbar */
+    .sec-title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 34px 0 14px; }
+    .sec-title-row h2 { margin: 0; font-size: 25px; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px;
+      background: var(--panel); margin-bottom: 20px;
+    }
+    .search-box {
+      flex: 1 1 240px; border: 1px solid var(--line-strong); background: var(--code-bg);
+      border-radius: 10px; padding: 8px 12px; font-size: 13px; color: var(--text);
+    }
+    .toolbar select {
+      border: 1px solid var(--line-strong); background: var(--code-bg);
+      border-radius: 10px; padding: 8px 10px; font-size: 13px; color: var(--text);
+    }
+    .result-count { margin-left: auto; font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+    /* Feature Grid */
+    .feat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .feat-card {
+      border: 1px solid var(--line); background: var(--panel); border-radius: 18px; padding: 22px;
+      display: flex; flex-direction: column; gap: 10px; transition: border-color .16s;
+    }
+    .feat-card:hover { border-color: var(--blue); }
+    .feat-card.hidden { display: none; }
+    .feat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .feat-no { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--faint); }
+    .feat-card h3 { margin: 0; font-size: 17.5px; line-height: 1.35; }
+    .feat-card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+    .feat-kv {
+      margin-top: auto; padding-top: 10px; border-top: 1px dashed var(--line);
+      display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted);
+    }
+    .feat-kv span strong { color: var(--text); font-weight: 600; }
+
+    .empty { display: none; text-align: center; padding: 36px; border: 1px dashed var(--line); border-radius: 16px; color: var(--faint); }
+    footer { text-align: center; color: var(--faint); font-size: 12px; padding: 28px 0 12px; border-top: 1px solid var(--line); margin-top: 38px; }
+
+    @media (max-width: 820px) {
+      .feat-grid, .anti-list { grid-template-columns: 1fr; }
+      .wrap { padding: 18px 14px 48px; }
+      .hero, .invariant-box { padding: 22px 18px; }
+    }
+    @media print {
+      .topbar, .toolbar { display: none; }
+      .feat-card, .invariant-box, .hero { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html"><img src="./web/brand/logo-64.png" alt="ProjectShow 商标" style="width:22px;height:22px;border-radius:5px;display:block;">ProjectShow · 握手铁律与拓展清单</a>
+      <div class="top-actions">
+        <a class="btn" href="ai-task-command-center.html">交互控制台原型</a>
+        <a class="btn" href="ai-task-command-center-design.html">工程实现文档</a>
+        <a class="btn" href="index.html">展厅首页</a>
+        <button class="btn" type="button" id="btn-theme">切换浅色</button>
+        <button class="btn" type="button" onclick="window.print()">打印 / 导出 PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">Handshake Authenticity &amp; Extensibility Backlog · 2026-12-08</div>
+      <h1>真实接口握手铁律 ＋ 15 项可拓展功能全景清单</h1>
+      <p>本文档正式确立 ProjectShow（AI 任务指挥台）在接入 AI 客户端、本地 CLI 与 API Key 时的<strong>真实性与互联性硬约束</strong>，并在此底座之上系统整理 5 大类、15 项可按阶段落地的高价值拓展功能清单。</p>
+    </section>
+
+    <!-- Part 1: Handshake Authenticity Invariant -->
+    <section class="invariant-box" id="handshake-law">
+      <h2>一、开发铁律：AI 客户端 / CLI / API Key 接口握手真实性与互联性 <span class="pill red">不可妥协 · 最高优先级</span></h2>
+      <p style="margin:0 0 12px;color:var(--muted);">界面上任何“在线”“已连接”“可派工”“已接管权限”的状态，都必须建立在<strong>真实协议握手与双向互联实证</strong>之上；所有验证结果附带<strong>通道层级、上次实测时间戳、延迟（ms）与实测能力集合</strong>，每次应用启动强制重探，绝不直接读取历史缓存。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>通道类型</th>
+              <th>必须通过的真实握手步骤</th>
+              <th>互联性端到端验收标准</th>
+              <th>诚实状态划分</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>L4 · API Key 直连</strong><br><span class="pill mint">OpenAI / Anthropic / Gemini</span></td>
+              <td>走系统代理兼容网络栈，发送最小非流式真实请求（如 <code>POST /chat/completions</code>，<code>max_tokens: 5</code>），校验响应包含有效 <code>choices</code> / <code>usage</code> 与模型字段。</td>
+              <td>不仅探活，还须校验流式/非流式响应解析、错误体脱敏与 Token 计量真实写回 <code>usage-analyzer</code>。</td>
+              <td><code>已连通</code> / <code>401 凭证无效</code> / <code>404 模型不可用</code> / <code>429 限流</code> / <code>网络或代理超时</code></td>
+            </tr>
+            <tr>
+              <td><strong>L3 · 本地 CLI</strong><br><span class="pill">Codex / Claude / Kimi CLI</span></td>
+              <td>① 解析真实绝对路径并运行 <code>--version</code>；② 在隔离临时目录做最小非侵入探活验证登录态；③ 实测 Hook 回调 <code>POST 127.0.0.1:7799/api/interactions/wait</code>。</td>
+              <td>验证 <code>stdin/stdout</code> 双向通路、worktree <code>cwd</code> 生效、Hook 拦截返回 decision 后 CLI 继续执行，且应用退出不误杀托管进程。</td>
+              <td><code>可执行 + Hook 已通</code> / <code>仅可执行(无 Hook)</code> / <code>未登录或会话过期</code> / <code>未安装</code></td>
+            </tr>
+            <tr>
+              <td><strong>L2 · MCP 客户端</strong><br><span class="pill violet">Antigravity / Cursor / Claude Desktop</span></td>
+              <td>完整跑通 JSON-RPC <code>initialize</code> → <code>notifications/initialized</code> → <code>tools/list</code> 校验编排工具在列，并收到客户端真实心跳或 <code>td_report_status</code> 回传。</td>
+              <td>实测 <code>td_claim_task</code> 领单 → <code>td_ask_user</code> 阻塞等待审批 → <code>td_submit_delivery</code> 回传证据的完整双向闭环。</td>
+              <td><code>双向已互联</code> / <code>401 需令牌</code> / <code>已配置待客户端激活</code> / <code>租约超时失联</code></td>
+            </tr>
+            <tr>
+              <td><strong>L1 · 桌面 GUI 客户端</strong><br><span class="pill amber">闭源原生 / 网页套壳</span></td>
+              <td>实测应用安装路径/Bundle ID 存在、系统辅助功能/自动化权限真实授权状态与窗口句柄可达性。</td>
+              <td>明确区分“白名单唤起可达”与“弹窗状态观测可达”；无法协议接管弹窗时严格标记为单向同步通知 + 一键跳转。</td>
+              <td><code>可唤起 + 弱观测</code> / <code>仅可唤起</code> / <code>缺少系统权限</code> / <code>未找到应用</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="anti-list">
+        <div class="anti-item"><strong>禁止 1：用格式校验代替真实连接</strong>绝不因为 API Key 以 <code>sk-</code> 开头或 Base URL 匹配正则，就将成员标为“已连接”。</div>
+        <div class="anti-item"><strong>禁止 2：用 HTTP 200 或进程名冒充在线</strong>普通静态 200 或检测到进程 PID 存在不代表 MCP/CLI 认证有效；握手 401 须明确显示“需凭证”。</div>
+        <div class="anti-item"><strong>禁止 3：启动读取缓存状态</strong>持久化只保存配置与任务档案，不持久化“在线”布尔值；每次启动必须重新执行真实握手对账。</div>
+        <div class="anti-item"><strong>禁止 4：忽略系统代理与脱敏</strong>桌面端请求必须走系统代理通道（防代理环境下误报断网）；所有握手错误日志强制经 <code>scrubSecrets()</code> 擦除密钥。</div>
+      </div>
+    </section>
+
+    <!-- Part 2: 15 Extensible Features Backlog -->
+    <div class="sec-title-row">
+      <h2>二、可拓展功能全景清单（5 大维度 · 15 项）</h2>
+      <span style="font-size:13px;color:var(--faint);">在已有 11 项核心设计之外继续发散的演进能力池</span>
+    </div>
+
+    <div class="toolbar" role="region" aria-label="功能清单筛选">
+      <input type="search" class="search-box" id="q-search" placeholder="搜索功能名称、关键词、协议或场景（如 熔断 / 黑板 / 冲突雷达 / 插件）…" autocomplete="off">
+      <select id="q-cat" aria-label="按类别筛选">
+        <option value="all">全部类别（5 类）</option>
+        <option value="connectivity">A · 握手与多端互联</option>
+        <option value="context">B · 工程上下文与知识</option>
+        <option value="quality">C · 验收门禁与防冲突</option>
+        <option value="governance">D · 协同策略与复盘</option>
+        <option value="ecosystem">E · 多工程与插件生态</option>
+      </select>
+      <select id="q-prio" aria-label="按阶段优先级筛选">
+        <option value="all">全部优先级</option>
+        <option value="P1">P1 · 优先落地</option>
+        <option value="P2">P2 · 进阶增强</option>
+        <option value="P3">P3 · 远期生态</option>
+      </select>
+      <span class="result-count" id="result-count">显示 15 / 15 项</span>
+    </div>
+
+    <section class="feat-grid" id="feat-grid" aria-label="可拓展功能列表">
+      <!-- Category A -->
+      <article class="feat-card" data-cat="connectivity" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-01 · A 握手与互联</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill">真实体检</span></div>
+        </div>
+        <h3>全通道连接体检中心（Live Handshake Matrix）</h3>
+        <p>一键对所有已配置的 L4 API、L3 CLI、L2 MCP 与 L1 GUI 执行真实握手探测，集中展示响应延迟、认证态、Hook 双向闭环状态、系统代理命中情况及一键修复命令（如登录指引或 MCP 配置合并）。</p>
+        <div class="feat-kv">
+          <span><strong>互联价值：</strong>把“为什么派工没反应”从盲猜变成秒级定位。</span>
+          <span><strong>实现锚点：</strong><code>POST /api/diagnostics/handshake</code> + 逐通道独立超时与退避。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="connectivity" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-02 · A 握手与互联</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill">高可用</span></div>
+        </div>
+        <h3>熔断降级与平滑备援路由（Failover &amp; Circuit Breaker）</h3>
+        <p>当某成员连续握手失败、触发 429 限流或 API 额度耗尽时，自动对该槽位触发熔断保护，并提示用户一键将队列中或返工中的任务切换至同能力备援成员，完整继承任务契约、检查点与 worktree。</p>
+        <div class="feat-kv">
+          <span><strong>互联价值：</strong>单家厂商限流或客户端崩掉时不阻塞整棵项目树推进。</span>
+          <span><strong>安全边界：</strong>切换执行者需用户显式确认，绝不静默把敏感任务路由至低信任模型。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="connectivity" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-03 · A 握手与互联</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill">网络兼容</span></div>
+        </div>
+        <h3>系统代理感知与按成员网络路由</h3>
+        <p>吸取跨平台桌面端踩坑经验，API 直连通道原生遵循 macOS / Windows 系统代理设置，并允许为不同 API 成员单独指定直连或自定义代理（如国内端点直连、海外端点走代理），彻底消灭“浏览器能开、工具报错”。</p>
+        <div class="feat-kv">
+          <span><strong>互联价值：</strong>保证国内外多模型 API 在同一工作台同时稳定握手。</span>
+          <span><strong>实现锚点：</strong>按成员配置 <code>networkMode: system | direct | custom_proxy</code>。</span>
+        </div>
+      </article>
+
+      <!-- Category B -->
+      <article class="feat-card" data-cat="context" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-04 · B 上下文与知识</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill">规范统一</span></div>
+        </div>
+        <h3>多客户端工程规范自动同步器（Rules Compiler）</h3>
+        <p>自动扫描仓库中的 <code>AGENTS.md</code>、<code>CLAUDE.md</code>、<code>.cursorrules</code>、<code>ARCHITECTURE.md</code>，提炼为标准「工程硬规范头」统一注入所有成员的任务契约包，消除“Claude 认规则、Codex/API 不认”的割裂。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>一份工程规范管住全部 AI，大幅降低风格违背与返工率。</span>
+          <span><strong>实现锚点：</strong>支持预览最终编译出的规范摘要，防止超长规则挤占上下文。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="context" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-05 · B 上下文与知识</span>
+          <div><span class="pill">P2 进阶</span><span class="pill violet">多 AI 协同</span></div>
+        </div>
+        <h3>跨任务只读接口黑板（Shared Contract Blackboard）</h3>
+        <p>多个 AI 在不同 worktree 并行开发前后端或上下游模块时，提供工程级只读「接口黑板」（记录已拍板的 API 路径、字段 Schema、错误码、架构 ADR），任何成员均可读取最新契约，避免各自脑补接口导致联调返工。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>并行开发不仅目录隔离，更保持语义对齐。</span>
+          <span><strong>安全边界：</strong>黑板变更须经用户确认才生效发布，防止单个 AI 擅自改写全局协议。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="context" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-06 · B 上下文与知识</span>
+          <div><span class="pill">P2 进阶</span><span class="pill">透明可控</span></div>
+        </div>
+        <h3>上下文包透明预览与精准切片器（Context Slicer）</h3>
+        <p>派工前可视化展示本次上下文包包含的文件清单、行号切片、前置任务摘要与估算 Token 占比，支持用户手动取消勾选无关文件或切换为“仅发接口签名”，杜绝黑盒塞全仓与敏感文件误发。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>既省 Token 费用，又显著提高模型在复杂仓库中的注意力命中率。</span>
+          <span><strong>实现锚点：</strong>结合工程文件树「引用」按钮直接增删切片。</span>
+        </div>
+      </article>
+
+      <!-- Category C -->
+      <article class="feat-card" data-cat="quality" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-07 · C 验收与防冲突</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill red">防冲突</span></div>
+        </div>
+        <h3>多分支冲突雷达与合并预演（Merge Dry-Run Radar）</h3>
+        <p>后台利用 <code>git merge-tree</code> 无副作用预演当前各活跃 worktree 之间、以及 worktree 与 <code>main</code> 之间的合并结果，提前标红重叠修改文件热区；派工新任务时若范围重叠，即时弹出冲突预警。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>把“两个 AI 干完才发现大面积冲突”提前到派工前规避。</span>
+          <span><strong>实现锚点：</strong>纯只读 Git 对象计算，不触碰任何工作树文件。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="quality" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-08 · C 验收与防冲突</span>
+          <div><span class="pill">P2 进阶</span><span class="pill">质量门禁</span></div>
+        </div>
+        <h3>可编排多阶段验收流水线（Gate Pipeline）</h3>
+        <p>允许按工程自定义串联门禁：<code>Scope Guard</code> → <code>Secret Scan（密钥泄露扫描）</code> → <code>Lint / Typecheck</code> → <code>Unit Test</code> → <code>依赖增量检查</code>。每步展示独立耗时、退出码与截断日志，硬门禁未过锁定合并。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>把口头验收标准变成机器可执行、可复现的固定流水线。</span>
+          <span><strong>安全边界：</strong>内置密钥扫描防止 AI 把临时测试 Token 误提交进仓库。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="quality" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-09 · C 验收与防冲突</span>
+          <div><span class="pill">P2 进阶</span><span class="pill">交付提效</span></div>
+        </div>
+        <h3>基于证据的 Commit / CHANGELOG / PR 草拟器</h3>
+        <p>用户确认合并时，自动基于真实 <code>git diff</code>、已通过的测试清单与审批审计记录，生成符合仓库提交规范（<code>feat:</code> / <code>fix:</code> / <code>refactor:</code>）的 Commit Message、变更日志与 PR 描述草稿，人工微调即落库。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>彻底消灭“update code”式无信息提交，完整保留决策链路。</span>
+          <span><strong>生态联动：</strong>天然对齐 TerraFin-MCP 的 <code>repo_commit</code> 与 <code>changelog_add</code> 规范约束。</span>
+        </div>
+      </article>
+
+      <!-- Category D -->
+      <article class="feat-card" data-cat="governance" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-10 · D 协同策略与复盘</span>
+          <div><span class="pill">P2 进阶</span><span class="pill amber">权限策略</span></div>
+        </div>
+        <h3>工程级权限白名单档案（Permission Profiles）</h3>
+        <p>为每个工程沉淀细粒度权限规则：只读探查命令（如 <code>git status</code>、<code>git diff</code>、<code>npm test</code>）可设为“本 worktree 自动放行并记审计日志”；高危红线（<code>rm -rf</code>、改 <code>.env</code>、强推、外发网络）强制永久拦截需人工确认。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>减少高频低风险测试弹窗打扰，同时守住安全底线不松动。</span>
+          <span><strong>实现锚点：</strong>与 <code>interaction-broker.mjs</code> 的 Hook 拦截器直连。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="governance" data-prio="P2">
+        <div class="feat-top">
+          <span class="feat-no">EXT-11 · D 协同策略与复盘</span>
+          <div><span class="pill">P2 进阶</span><span class="pill violet">数据驱动</span></div>
+        </div>
+        <h3>基于真实证据的 AI 能力画像与派工推荐</h3>
+        <p>聚合历史任务的真实交付事实（一次通过率、平均返工次数、Scope Guard 越界率、单任务 Token 成本、擅长语言与模块类型），在拖拽到 AI Dock 时给出客观推荐标签（如“前端单测一次通过率 92%”）。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>从“凭感觉选模型”升级为“用本仓库实绩选协作者”。</span>
+          <span><strong>诚实约束：</strong>样本量不足时明确标“样本不足（N&lt;5）”，不编造评分。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="governance" data-prio="P3">
+        <div class="feat-top">
+          <span class="feat-no">EXT-12 · D 协同策略与复盘</span>
+          <div><span class="pill violet">P3 远期</span><span class="pill">HTML 周报</span></div>
+        </div>
+        <h3>个人技术统筹复盘周报（HTML Digest）</h3>
+        <p>按周自动生成离线 HTML 复盘报告：汇总完成叶任务数、阻塞等待耗时分布、返工主因分类（契约不清 / 依赖遗漏 / 越界修改）、各 AI 成本与产出比，直接训练用户的架构拆解与委派统筹能力。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>将“培养技术领导力”落成可量化回看的个人成长档案。</span>
+          <span><strong>输出格式：</strong>严格遵守单文件静态 HTML 格式，离线可读可归档。</span>
+        </div>
+      </article>
+
+      <!-- Category E -->
+      <article class="feat-card" data-cat="ecosystem" data-prio="P1">
+        <div class="feat-top">
+          <span class="feat-no">EXT-13 · E 多工程与生态</span>
+          <div><span class="pill mint">P1 优先</span><span class="pill">多仓统筹</span></div>
+        </div>
+        <h3>多工程工作区切换与跨仓统一审批收件箱</h3>
+        <p>支持同时登记多个本地 Git 工程（如 <code>Thinking Desktop</code>、<code>MCPWindow</code>、<code>ProjectShow</code>），顶部一键切换当前工程；悬浮指挥条与权限审批收件箱可聚合全部工程的阻塞弹窗，切仓不丢后台执行态。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>适配开发者同时推进主程序、官网与配套工具的真实节奏。</span>
+          <span><strong>实现锚点：</strong>每个工程独立 <code>data/projects/&lt;id&gt;/</code> 档案与 worktree 命名空间。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="ecosystem" data-prio="P3">
+        <div class="feat-top">
+          <span class="feat-no">EXT-14 · E 多工程与生态</span>
+          <div><span class="pill violet">P3 远期</span><span class="pill">可扩展性</span></div>
+        </div>
+        <h3>开放适配器与门禁插件 SDK</h3>
+        <p>定义零依赖 ESM / JSON-RPC 插件契约，允许开发者自定义接入新 AI 客户端适配器、专属验收检查脚本（如硬件仿真/打包产物校验）或外部提醒渠道（Webhook / 桌面语音播报），保持核心编排器精简稳定。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>新 AI 工具层出不穷时无需改造编排核心即可快速对接。</span>
+          <span><strong>安全边界：</strong>插件运行权限显式声明，不得绕过状态机直改任务为 <code>done</code>。</span>
+        </div>
+      </article>
+
+      <article class="feat-card" data-cat="ecosystem" data-prio="P3">
+        <div class="feat-top">
+          <span class="feat-no">EXT-15 · E 多工程与生态</span>
+          <div><span class="pill violet">P3 远期</span><span class="pill amber">模板复用</span></div>
+        </div>
+        <h3>项目蓝图与验收模板库（Blueprint Library）</h3>
+        <p>将经过实战验证的“项目树骨架 + Scope Guard 路径规则 + 权限白名单 + 门禁测试命令”导出为脱敏 JSON 蓝图（如 <code>Node 零依赖服务</code>、<code>Flutter 移动端</code>、<code>跨平台桌面壳</code>），新项目启动一键导入复用。</p>
+        <div class="feat-kv">
+          <span><strong>工程价值：</strong>让每次新开项目都站在上一个成熟工程的秩序之上。</span>
+          <span><strong>生态联动：</strong>可与 TerraFin-MCP 的 <code>SkillLibrary</code> 联动沉淀并共享演进。</span>
+        </div>
+      </article>
+    </section>
+
+    <div class="empty" id="empty-box">当前筛选条件没有匹配的功能项，请清空搜索词或切换类别。</div>
+
+    <footer>
+      ProjectShow · AI 任务指挥台：真实接口握手铁律与可拓展功能清单（HTML 阅读版）· 2026-12-08 · 单文件零依赖离线可读
+    </footer>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("btn-theme");
+    try {
+      const saved = localStorage.getItem("projectshow-theme");
+      if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+    } catch (_) {}
+    function syncTheme() {
+      themeBtn.textContent = root.dataset.theme === "light" ? "切换深色" : "切换浅色";
+    }
+    syncTheme();
+    themeBtn.addEventListener("click", () => {
+      root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+      try { localStorage.setItem("projectshow-theme", root.dataset.theme); } catch (_) {}
+      syncTheme();
+    });
+
+    const qSearch = document.getElementById("q-search");
+    const qCat = document.getElementById("q-cat");
+    const qPrio = document.getElementById("q-prio");
+    const cards = Array.from(document.querySelectorAll(".feat-card"));
+    const countEl = document.getElementById("result-count");
+    const emptyEl = document.getElementById("empty-box");
+
+    function filterCards() {
+      const kw = qSearch.value.trim().toLowerCase();
+      const cat = qCat.value;
+      const prio = qPrio.value;
+      let shown = 0;
+      cards.forEach((c) => {
+        const matchCat = cat === "all" || c.dataset.cat === cat;
+        const matchPrio = prio === "all" || c.dataset.prio === prio;
+        const matchKw = !kw || c.textContent.toLowerCase().includes(kw);
+        const vis = matchCat && matchPrio && matchKw;
+        c.classList.toggle("hidden", !vis);
+        if (vis) shown++;
+      });
+      countEl.textContent = `显示 ${shown} / ${cards.length} 项`;
+      emptyEl.style.display = shown ? "none" : "block";
+    }
+
+    qSearch.addEventListener("input", filterCards);
+    qCat.addEventListener("change", filterCards);
+    qPrio.addEventListener("change", filterCards);
+    filterCards();
+  })();
+  </script>
+</body>
+</html>

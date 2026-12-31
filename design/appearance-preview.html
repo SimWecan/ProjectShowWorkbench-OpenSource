@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="../web/themes.css">
+  <title>ProjectShow 自定义外观场景</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 28px; background: var(--bg); color: var(--text); font: var(--font-base)/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    .intro { margin: 0 0 20px; color: var(--muted); }
+    .picker { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+    .picker button, .primary { padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); color: var(--text); cursor: pointer; }
+    .picker button[aria-checked="true"], .primary { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .preview { max-width: 900px; margin: 0 auto; border: 1px solid var(--line); border-radius: var(--radius-surface); overflow: hidden; background: var(--bg); }
+    .preview-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-sidebar); border-bottom: 1px solid var(--line); }
+    .preview-head span { color: var(--muted); font-size: 12px; }
+    .mock { display: grid; grid-template-columns: 180px 1fr; min-height: 390px; }
+    .side { padding: 16px 12px; background: var(--bg-sidebar); border-right: 1px solid var(--line); }
+    .side strong { display: block; margin-bottom: 14px; }
+    .task { padding: 10px; border: 1px solid var(--accent); border-radius: var(--radius-control); background: var(--task-bg); color: var(--task-text); font-size: var(--font-tasks); }
+    .task small { display: block; color: var(--muted); }
+    .main { padding: 20px; background: var(--chat-bg); color: var(--chat-text); }
+    .chat { max-width: 80%; margin-bottom: 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--chat-bg); color: var(--chat-text); font-size: var(--font-chat); }
+    .chat.user { margin-left: auto; border-color: var(--accent); }
+    pre { overflow: auto; margin: 16px 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--code-bg); color: var(--code-text); font: var(--font-code)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .mini-bar { display: flex; align-items: center; gap: 12px; margin: 0 16px 16px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--floatbar-bg); color: var(--floatbar-text); font-size: var(--font-floatbar); }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--status-success); }
+    .waiting { color: var(--status-waiting); }
+    .note { max-width: 900px; margin: 16px auto 0; color: var(--muted); font-size: 12px; }
+    @media (max-width: 620px) { body { padding: 16px; } .mock { grid-template-columns: 1fr; } .side { border-right: 0; border-bottom: 1px solid var(--line); } .chat { max-width: 95%; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <h1>ProjectShow 自定义外观场景</h1>
+  <p class="intro">设计场景：验证中性默认、自定义浅色、自定义深色、锐角与大字号。</p>
+  <div class="picker" role="radiogroup" aria-label="外观设计场景">
+    <button type="button" data-appearance-scenario="default" role="radio" aria-checked="true">中性默认</button>
+    <button type="button" data-appearance-scenario="custom-light" role="radio" aria-checked="false">自定义浅色</button>
+    <button type="button" data-appearance-scenario="custom-dark" role="radio" aria-checked="false">自定义深色</button>
+    <button type="button" data-appearance-scenario="sharp" role="radio" aria-checked="false">锐角模式</button>
+    <button type="button" data-appearance-scenario="large-font" role="radio" aria-checked="false">大字号</button>
+  </div>
+  <main class="preview">
+    <div class="preview-head"><strong>ProjectShow</strong><span id="scenario-name">中性默认</span></div>
+    <div class="mock">
+      <aside class="side"><strong>工程进度树</strong><div class="task">接口契约补齐<small>进行中 · Kimi</small></div></aside>
+      <section class="main">
+        <div class="chat">请检查当前工程的接口契约，并补充异常分支。</div>
+        <div class="chat user">@Codex 继续补齐失败用例</div>
+        <pre><code>export function verifyTask(task) {
+  return task.status === "done";
+}</code></pre>
+        <button type="button" class="primary">保存并同步</button>
+      </section>
+    </div>
+    <div class="mini-bar"><span class="dot"></span><strong>ProjectShow</strong><span>1 执行中</span><span class="waiting">1 待审批</span></div>
+  </main>
+  <p class="note">此页面仅用于本地设计预览，不代表测试或验收结果。</p>
+  <script>
+    const scenarios = {
+      default: { bg:"#151719", sidebar:"#1B1E21", surface:"#24272B", text:"#E5E7E9", accent:"#91A8BC", chatSize:13, codeSize:12, controlRadius:8, surfaceRadius:16 },
+      "custom-light": { bg:"#F2F1ED", sidebar:"#E8E7E2", surface:"#FAFAF7", text:"#292D30", accent:"#526F82", chatSize:13, codeSize:12, controlRadius:8, surfaceRadius:16 },
+      "custom-dark": { bg:"#17151B", sidebar:"#1E1A24", surface:"#27232E", text:"#E9E5ED", accent:"#B3A0C5", chatSize:13, codeSize:12, controlRadius:8, surfaceRadius:16 },
+      sharp: { bg:"#151719", sidebar:"#1B1E21", surface:"#24272B", text:"#E5E7E9", accent:"#91A8BC", chatSize:13, codeSize:12, controlRadius:0, surfaceRadius:0 },
+      "large-font": { bg:"#151719", sidebar:"#1B1E21", surface:"#24272B", text:"#E5E7E9", accent:"#91A8BC", chatSize:18, codeSize:18, controlRadius:8, surfaceRadius:16 },
+    };
+    const labels = { default:"中性默认", "custom-light":"自定义浅色", "custom-dark":"自定义深色", sharp:"锐角模式", "large-font":"大字号" };
+    function selectScenario(key) {
+      const value = scenarios[key] || scenarios.default;
+      const root = document.documentElement;
+      for (const [name, cssValue] of Object.entries({
+        "--bg": value.bg, "--bg-sidebar": value.sidebar, "--surface": value.surface,
+        "--text": value.text, "--muted": value.text, "--task-text": value.text,
+        "--chat-bg": value.sidebar, "--chat-text": value.text,
+        "--task-bg": value.surface, "--code-bg": value.bg, "--code-text": value.text,
+        "--floatbar-bg": value.sidebar, "--floatbar-text": value.text,
+        "--accent": value.accent, "--font-chat": `${value.chatSize}px`,
+        "--font-code": `${value.codeSize}px`,
+        "--radius-control": `${value.controlRadius}px`, "--radius-surface": `${value.surfaceRadius}px`,
+      })) root.style.setProperty(name, cssValue);
+      root.dataset.colorScheme = key === "custom-light" ? "light" : "dark";
+      root.style.colorScheme = root.dataset.colorScheme;
+      document.getElementById("scenario-name").textContent = labels[key] || labels.default;
+      document.querySelectorAll("[data-appearance-scenario]").forEach((button) => {
+        button.setAttribute("aria-checked", String(button.dataset.appearanceScenario === key));
+        button.tabIndex = button.dataset.appearanceScenario === key ? 0 : -1;
+      });
+    }
+    const buttons = [...document.querySelectorAll("[data-appearance-scenario]")];
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => selectScenario(button.dataset.appearanceScenario));
+      button.addEventListener("keydown", (event) => {
+        let next;
+        if (["ArrowRight", "ArrowDown"].includes(event.key)) next = (index + 1) % buttons.length;
+        if (["ArrowLeft", "ArrowUp"].includes(event.key)) next = (index - 1 + buttons.length) % buttons.length;
+        if (event.key === "Home") next = 0;
+        if (event.key === "End") next = buttons.length - 1;
+        if (next === undefined) return;
+        event.preventDefault();
+        buttons[next].focus();
+        selectScenario(buttons[next].dataset.appearanceScenario);
+      });
+    });
+    selectScenario("default");
+  </script>
+</body>
+</html>

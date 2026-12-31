@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/png" href="/brand/logo-64.png">
+  <link rel="stylesheet" href="/web/themes.css">
+  <title>Terrafin ProjectshowWorkbench · 悬浮指挥条</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: transparent; color: var(--floatbar-text);
+      font: var(--font-floatbar)/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none; -webkit-user-select: none;
+    }
+    button { font: inherit; color: inherit; cursor: pointer; }
+
+    /* Horizontal floating & top/bottom docked bar */
+    .bar {
+      display: flex; align-items: center; gap: 8px;
+      width: calc(100% - 4px); height: calc(100% - 4px);
+      margin: 2px; padding: 0 10px;
+      border-radius: var(--radius-surface); border: 1px solid var(--line); background: var(--floatbar-bg); box-shadow: none;
+      cursor: grab;
+    }
+    body[data-edge] .bar { border-top-color: var(--line); border-bottom-color: var(--line); border-left-color: var(--line); border-right-color: var(--line); }
+
+    /* Top / bottom edge snap styling */
+    body[data-edge="top"] .bar { border-top-left-radius: var(--radius-surface); border-top-right-radius: var(--radius-surface); border-top-color: var(--accent); }
+    body[data-edge="bottom"] .bar { border-bottom-left-radius: var(--radius-surface); border-bottom-right-radius: var(--radius-surface); border-bottom-color: var(--accent); }
+
+    /* Left / right edge snap -> VERTICAL column layout */
+    body[data-orient="vertical"] .bar {
+      flex-direction: column; justify-content: flex-start; align-items: center;
+      padding: 10px 6px; gap: 9px;
+    }
+    body[data-edge="left"] .bar { border-top-left-radius: var(--radius-surface); border-bottom-left-radius: var(--radius-surface); border-left-color: var(--accent); }
+    body[data-edge="right"] .bar { border-top-right-radius: var(--radius-surface); border-bottom-right-radius: var(--radius-surface); border-right-color: var(--accent); }
+
+    /* 状态边框优先于贴边高亮；拖动优先于等待和错误。 */
+    body .bar[data-mood="waiting"] { border-color: var(--status-waiting); }
+    body .bar[data-mood="error"] { border-color: var(--status-error); }
+    body .bar.dragging { cursor: grabbing; border-color: var(--accent); }
+
+    .grip {
+      color: var(--muted); font-size: 13px; letter-spacing: -1px; padding: 2px 3px;
+      opacity: .75; flex: 0 0 auto; line-height: 1;
+    }
+    body[data-orient="vertical"] .grip {
+      width: 52px; text-align: center; padding: 2px 0; letter-spacing: 2px;
+    }
+    .brand-mini {
+      width: 22px; height: 22px; border-radius: 6px; flex: 0 0 auto; display: block;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+    }
+    .dot-orb img { width: 32px; height: 32px; border-radius: 8px; display: block; pointer-events: none; }
+    .pulse {
+      width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto;
+      background: var(--status-success); box-shadow: none;
+    }
+    .bar[data-mood="waiting"] .pulse { background: var(--status-waiting); box-shadow: none; }
+    .bar[data-mood="error"] .pulse { background: var(--status-error); box-shadow: none; }
+
+    .proj {
+      font-weight: 700; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    body[data-orient="vertical"] .proj {
+      max-width: 54px; font-size: 10.5px; text-align: center;
+    }
+
+    .pill {
+      border: 1px solid var(--line); background: transparent;
+      border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap;
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    }
+    body[data-orient="vertical"] .pill {
+      width: 52px; padding: 6px 2px; border-radius: 10px;
+      flex-direction: column; gap: 1px; font-size: 10px;
+    }
+    .pill b { font-variant-numeric: tabular-nums; font-size: 12px; }
+    .pill.working { color: var(--status-running); }
+    .pill.waiting { color: var(--status-waiting); border-color: var(--status-waiting); background: transparent; font-weight: 650; }
+    .pill.review { color: var(--status-success); }
+
+    .spacer { margin-left: auto; }
+    body[data-orient="vertical"] .spacer { margin-left: 0; margin-top: auto; }
+
+    .act {
+      border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent);
+      border-radius: var(--radius-control); padding: 3px 9px; font-size: 11.5px; font-weight: 650; white-space: nowrap;
+    }
+    .act:hover { background: var(--surface-hover); }
+    body[data-orient="vertical"] .act { width: 52px; padding: 6px 2px; font-size: 10.5px; text-align: center; }
+
+    .min-btn {
+      border: 1px solid var(--line); background: transparent; color: var(--muted);
+      border-radius: var(--radius-control); width: 24px; height: 24px; display: grid; place-items: center; flex: 0 0 auto;
+    }
+    body[data-orient="vertical"] .min-btn { width: 52px; height: 26px; }
+
+    /* Dot compact mode */
+    .dot-orb {
+      display: none; position: relative; width: 48px; height: 48px; margin: 4px;
+      border-radius: 50%; border: 2px solid var(--accent); background: var(--floatbar-bg);
+      color: var(--floatbar-text); font-weight: 750; font-size: var(--font-floatbar);
+      align-items: center; justify-content: center;
+      box-shadow: none; cursor: grab;
+    }
+    .dot-orb[data-mood="waiting"] { border-color: var(--status-waiting); }
+    .dot-orb[data-mood="error"] { border-color: var(--status-error); }
+    .dot-badge {
+      position: absolute; top: -3px; right: -3px; min-width: 17px; height: 17px; padding: 0 4px;
+      border: 1px solid var(--status-waiting); border-radius: 999px; background: var(--floatbar-bg); color: var(--status-waiting);
+      font-size: 10px; font-weight: 800; display: none; align-items: center; justify-content: center;
+    }
+    .dot-badge.show { display: flex; }
+
+    body[data-mode="dot"] .bar { display: none; }
+    body[data-mode="dot"] .dot-orb { display: flex; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; transform: none !important; }
+    }
+  </style>
+</head>
+<body data-mode="bar" data-orient="horizontal" data-edge="top">
+  <div class="bar" id="float-bar" data-mood="calm" title="按住空白处或手柄拖动，贴近上下沿横向吸附，贴近左右沿转为竖列吸附">
+    <span class="grip" aria-hidden="true">⋮⋮</span>
+    <img class="brand-mini" src="/brand/logo-64.png" alt="ProjectShow">
+    <span class="pulse" aria-hidden="true"></span>
+    <span class="proj" id="fb-project">ProjectShow</span>
+    <button type="button" class="pill working" id="fb-running" title="运行中的 AI 任务"><b id="cnt-run">0</b><span>执行中</span></button>
+    <button type="button" class="pill waiting" id="fb-waiting" title="待审批权限或信息确认"><b id="cnt-wait">0</b><span>待审批</span></button>
+    <button type="button" class="pill review" id="fb-review" title="待用户验收合并"><b id="cnt-rev">0</b><span>待验收</span></button>
+    <button type="button" class="act spacer" id="fb-open-console" title="展开主控制台">指挥台</button>
+    <button type="button" class="min-btn" id="fb-to-dot" title="缩为微光圆点">●</button>
+  </div>
+
+  <div class="dot-orb" id="fb-dot" data-mood="calm" role="button" tabindex="0" title="拖动可贴边吸附；单击展开，双击打开主控制台">
+    <img src="/brand/logo-256.png" alt="ProjectShow">
+    <span class="dot-badge" id="fb-dot-badge">0</span>
+  </div>
+
+  <script src="/web/floatbar/main.js"></script>
+</body>
+</html>

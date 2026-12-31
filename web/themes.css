@@ -1,0 +1,20 @@
+:root {
+  --bg:#151719; --bg-sidebar:#1B1E21; --surface:#24272B;
+  --text:#E5E7E9; --muted:#AEB4BA; --line:#3A3F45; --accent:#91A8BC;
+  --chat-bg:#1B1E21; --chat-text:#E5E7E9;
+  --task-bg:#24272B; --task-text:#E5E7E9;
+  --code-bg:#111417; --code-text:#E5E7E9;
+  --floatbar-bg:#1B1E21; --floatbar-text:#E5E7E9;
+  --status-success:#8FB89E; --status-running:#8EA9BE;
+  --status-waiting:#C1AA78; --status-error:#C58F92;
+  --bg-stage:color-mix(in srgb,var(--bg-sidebar),var(--surface) 45%);
+  --surface-hover:color-mix(in srgb,var(--surface),var(--text) 8%);
+  --surface-glass:var(--surface); --titlebar-bg:var(--bg); --strip-bg:var(--bg-sidebar);
+  --code-gutter:color-mix(in srgb,var(--code-bg),var(--code-text) 12%);
+  --line-strong:color-mix(in srgb,var(--line),var(--text) 18%);
+  --faint:color-mix(in srgb,var(--muted),var(--bg) 10%);
+  --accent-soft:color-mix(in srgb,var(--surface),var(--accent) 16%); --accent-border:var(--accent);
+  --font-base:13px; --font-tasks:12.5px; --font-chat:13px; --font-code:12px; --font-floatbar:12px;
+  --radius-control:8px; --radius-surface:16px;
+  color-scheme:dark;
+}
